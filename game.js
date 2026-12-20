@@ -245,21 +245,46 @@
       return { valid: false, error: "分子图必须包含节点和边数组" };
     }
     const nodes = new Map(), used = new Map(), connectionCount = new Map(), connectionOrder = new Map(), edgeKeys = new Set();
+    const groupUsage = new Map();
+    const slot = StorageAdapter.getActiveSlot();
+    const limits = (slot && slot.fixedInventory && slot.fixedInventory.groups) || {};
+
     for (const node of graph.nodes) {
-      if (!node || typeof node.id !== "string" || !node.id || nodes.has(node.id)) return { valid: false, error: "节点 ID 缺失或重复" };
+      if (!node || typeof node.id !== "string" || !node.id || nodes.has(node.id)) {
+        return { valid: false, error: "节点 ID 缺失或重复" };
+      }
       if (node.type === "atom") {
-        if (!Object.prototype.hasOwnProperty.call(VALENCE_TABLE, node.symbol)) return { valid: false, error: "不支持的原子：" + node.symbol };
+        if (!Object.prototype.hasOwnProperty.call(VALENCE_TABLE, node.symbol)) {
+          return { valid: false, error: "不支持的原子：" + node.symbol };
+        }
         used.set(node.id, 0);
       } else if (node.type === "group") {
         const template = getGroupTemplate(node.groupId);
         if (!template) return { valid: false, error: "找不到官能团模板：" + (node.groupId || "") };
-        if (!isGroupOwned(node.groupId)) return { valid: false, error: "尚未拥有官能团积木：" + template.name + "，请先前往商店购买" };
-        connectionCount.set(node.id, 0); connectionOrder.set(node.id, 0);
-      } else return { valid: false, error: "节点类型必须是 atom 或 group" };
+        if (!isGroupOwned(node.groupId)) {
+          return { valid: false, error: "尚未拥有官能团积木：" + template.name + "，请先前往商店购买" };
+        }
+        const isFree = FREE_ATOM_GROUPS.indexOf(node.groupId) !== -1;
+        if (!isFree) {
+          const count = (groupUsage.get(node.groupId) || 0) + 1;
+          groupUsage.set(node.groupId, count);
+          const max = Number(limits[node.groupId]) || 0;
+          if (count > max) {
+            return { valid: false, error: template.name + " 超出固定库存上限（当前最多 " + max + " 个）" };
+          }
+        }
+        connectionCount.set(node.id, 0);
+        connectionOrder.set(node.id, 0);
+      } else {
+        return { valid: false, error: "节点类型必须是 atom 或 group" };
+      }
       nodes.set(node.id, node);
     }
+
     for (const edge of graph.edges) {
-      if (!edge || !nodes.has(edge.from) || !nodes.has(edge.to) || edge.from === edge.to) return { valid: false, error: "化学键端点无效" };
+      if (!edge || !nodes.has(edge.from) || !nodes.has(edge.to) || edge.from === edge.to) {
+        return { valid: false, error: "化学键端点无效" };
+      }
       const order = bondOrder(edge.type);
       if (!order) return { valid: false, error: "不支持的键类型" };
       if ((nodes.get(edge.from).type === "group" || nodes.get(edge.to).type === "group") && order !== 1) {
@@ -270,9 +295,13 @@
       edgeKeys.add(key);
       [edge.from, edge.to].forEach(function (id) {
         if (used.has(id)) used.set(id, used.get(id) + order);
-        else { connectionCount.set(id, connectionCount.get(id) + 1); connectionOrder.set(id, connectionOrder.get(id) + order); }
+        else {
+          connectionCount.set(id, connectionCount.get(id) + 1);
+          connectionOrder.set(id, connectionOrder.get(id) + order);
+        }
       });
     }
+
     for (const node of graph.nodes) {
       if (node.type === "atom") {
         const max = VALENCE_TABLE[node.symbol][VALENCE_TABLE[node.symbol].length - 1];
@@ -287,6 +316,7 @@
         node.bondsUsed = count;
       }
     }
+
     const visited = new Set(), pending = [graph.nodes[0].id];
     while (pending.length) {
       const id = pending.pop();
@@ -2109,7 +2139,7 @@
     PYROLYSIS_SHIELD_MS: PYROLYSIS_SHIELD_MS, GAS_FIELD_DURATION: GAS_FIELD_DURATION,
     ELEMENTS: ELEMENTS, VALENCE_TABLE: VALENCE_TABLE, DEFAULT_PROPERTIES: DEFAULT_PROPERTIES,
     FRAGMENTS: FRAGMENTS, AMMUNITION: AMMUNITION, TOOLS: TOOLS, RADICAL_EFFECTS: RADICAL_EFFECTS,
-    STAGES: STAGES, GROUP_TEMPLATES: GROUP_TEMPLATES,
+    STAGES: STAGES, GROUP_TEMPLATES: GROUP_TEMPLATES, FREE_ATOM_GROUPS: FREE_ATOM_GROUPS,
     getFunctionalGroups: getFunctionalGroups, getRadicals: getRadicals, getTools: getTools,
     isGroupOwned: isGroupOwned, isToolOwned: isToolOwned, getFragments: getFragments,
     getAmmunition: getAmmunition, matchLocalGroups: matchLocalGroups, DataImporters: window.ChemDataImporters,

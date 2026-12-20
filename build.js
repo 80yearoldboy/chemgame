@@ -6,6 +6,18 @@
   let graph = { nodes: [], edges: [] }, analyzedMolecule = null;
   let nextId = 1;
 
+  function isFreeGroup(id) {
+    const list = G.FREE_ATOM_GROUPS || ["fluoro", "chloro", "bromo", "iodo"];
+    return list.indexOf(id) !== -1;
+  }
+  function getGroupLimit(id) {
+    if (isFreeGroup(id)) return Infinity;
+    const slot = G.StorageAdapter.getActiveSlot();
+    return Number(slot && slot.fixedInventory && slot.fixedInventory.groups && slot.fixedInventory.groups[id]) || 0;
+  }
+  function getUsedGroupCount(id) {
+    return graph.nodes.filter(function (n) { return n.type === "group" && n.groupId === id; }).length;
+  }
   function showMode() { $("modeButton").textContent = modeNames[G.MoleculeDisplay.getMode()]; }
   function newId(prefix) { return prefix + "-" + nextId++; }
   function invalidateAnalysis() {
@@ -58,14 +70,27 @@
     $("substitutionPosition").innerHTML = carbons.map(function (node, index) {
       return '<option value="' + G.escapeHtml(node.id) + '">C' + (index + 1) + '</option>';
     }).join("");
+
     const groups = G.GROUP_TEMPLATES.map(function (template) {
       const owned = G.isGroupOwned(template.id);
-      return '<option value="' + G.escapeHtml(template.id) + '" ' + (owned ? "" : "disabled") + '>' +
-        G.escapeHtml(template.name) + (owned ? "" : " · 未解锁") + '</option>';
+      const limit = getGroupLimit(template.id);
+      const used = getUsedGroupCount(template.id);
+      const available = owned && (limit === Infinity || used < limit);
+      let suffix = "";
+      if (!owned) suffix = " · 未解锁";
+      else if (limit === Infinity) suffix = " · ∞";
+      else if (used >= limit) suffix = " · 库存已用完";
+      else suffix = " · 剩余 " + (limit - used);
+      return '<option value="' + G.escapeHtml(template.id) + '" ' + (available ? "" : "disabled") + '>' +
+        G.escapeHtml(template.name) + suffix + '</option>';
     });
     $("substitutionGroup").innerHTML = groups.join("");
-    const firstOwned = G.GROUP_TEMPLATES.find(function (template) { return G.isGroupOwned(template.id); });
-    if (firstOwned) $("substitutionGroup").value = firstOwned.id;
+    const firstAvailable = G.GROUP_TEMPLATES.find(function (template) {
+      const owned = G.isGroupOwned(template.id);
+      const limit = getGroupLimit(template.id);
+      return owned && (limit === Infinity || getUsedGroupCount(template.id) < limit);
+    });
+    if (firstAvailable) $("substitutionGroup").value = firstAvailable.id;
     refreshEtherBonds();
   }
   function refreshEtherBonds() {
@@ -78,7 +103,11 @@
       return '<option value="' + G.escapeHtml(edge.id) + '">C' + low + '—C' + (low + 1) + '</option>';
     });
     $("etherBond").innerHTML = options.join("");
-    $("insertEther").disabled = !options.length;
+    const etherOwned = G.isGroupOwned("ether");
+    const etherLimit = getGroupLimit("ether");
+    const etherUsed = getUsedGroupCount("ether");
+    const etherAvailable = etherOwned && (etherLimit === Infinity || etherUsed < etherLimit);
+    $("insertEther").disabled = !options.length || !etherAvailable;
   }
   function renderGraph() {
     const edges = $("buildEdges"), nodes = $("buildNodes");
@@ -96,7 +125,7 @@
     });
     const groupOffsets = {};
     graph.nodes.forEach(function (node) {
-      if (node.type === "group") {
+      if (node.type === "group" && node.groupId !== "ether") {
         const anchor = graph.edges.find(function (edge) { return edge.from === node.id || edge.to === node.id; });
         const carbonId = anchor && (anchor.from === node.id ? anchor.to : anchor.from);
         const carbon = graph.nodes.find(function (item) { return item.id === carbonId; });
@@ -139,6 +168,10 @@
     const carbonId = $("substitutionPosition").value, groupId = $("substitutionGroup").value;
     if (!carbonId || !groupId) { G.toast("请先生成碳链并选择已拥有的官能团", "error"); return; }
     if (!G.isGroupOwned(groupId)) { G.toast("尚未拥有该官能团积木，请先前往商店购买", "error"); return; }
+    if (getUsedGroupCount(groupId) >= getGroupLimit(groupId)) {
+      G.toast("该官能团固定库存已用完，不能继续添加", "error");
+      return;
+    }
     const carbon = graph.nodes.find(function (node) { return node.id === carbonId; });
     const template = G.GROUP_TEMPLATES.find(function (item) { return item.id === groupId; });
     if (!carbon || !template) { G.toast("所选结构不存在", "error"); return; }
@@ -159,6 +192,11 @@
     renderGraph();
   }
   function insertEther() {
+    if (!G.isGroupOwned("ether")) { G.toast("尚未拥有醚键官能团，请先到商店购买", "error"); return; }
+    if (getUsedGroupCount("ether") >= getGroupLimit("ether")) {
+      G.toast("醚键固定库存已用完，不能继续插入", "error");
+      return;
+    }
     const edgeId = $("etherBond").value;
     const index = graph.edges.findIndex(function (edge) { return edge.id === edgeId; });
     if (index < 0) { G.toast("请选择可插入的碳碳单键", "error"); return; }
@@ -168,14 +206,16 @@
       G.toast("醚氧只能插入碳碳单键之间", "error");
       return;
     }
-    const oxygen = {
-      id: newId("oxygen"), type: "atom", symbol: "O", x: (from.x + to.x) / 2,
-      y: Math.min(from.y, to.y) - 70, bondsUsed: 0
+    const template = G.GROUP_TEMPLATES.find(function (item) { return item.id === "ether"; });
+    const oxygenGroup = {
+      id: newId("group"), type: "group", groupId: "ether",
+      symbol: template ? template.formulaContribution : "O",
+      x: (from.x + to.x) / 2, y: Math.max(50, Math.min(from.y, to.y) - 70), bondsUsed: 0
     };
     graph.edges.splice(index, 1,
-      { id: newId("bond"), from: from.id, to: oxygen.id, type: "single" },
-      { id: newId("bond"), from: oxygen.id, to: to.id, type: "single" });
-    graph.nodes.push(oxygen);
+      { id: newId("bond"), from: from.id, to: oxygenGroup.id, type: "single" },
+      { id: newId("bond"), from: oxygenGroup.id, to: to.id, type: "single" });
+    graph.nodes.push(oxygenGroup);
     const result = G.validateGraph(graph);
     if (!result.valid) {
       graph.edges.splice(index, 2, old);
@@ -243,6 +283,7 @@
       G.toast(copy ? "结构副本已保存" : "分子已保存，固定库存已恢复");
       $("buildAnalysisStatus").textContent = copy ? "副本已保存" : "分子已保存";
       $("buildAnalysisStatus").className = "status-text success";
+      renderGraph();
     } catch (error) { G.toast(error.message, "error"); }
   }
 

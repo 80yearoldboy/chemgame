@@ -10,6 +10,18 @@
   const modeNames = { skeletal: "键线式", condensed: "结构简式", formula: "分子式" };
 
   function showMode() { $("modeButton").textContent = modeNames[G.MoleculeDisplay.getMode()]; }
+  function isFreeGroup(id) {
+    const list = G.FREE_ATOM_GROUPS || ["fluoro", "chloro", "bromo", "iodo"];
+    return list.indexOf(id) !== -1;
+  }
+  function getGroupLimit(id) {
+    if (isFreeGroup(id)) return Infinity;
+    const slot = G.StorageAdapter.getActiveSlot();
+    return Number(slot && slot.fixedInventory && slot.fixedInventory.groups && slot.fixedInventory.groups[id]) || 0;
+  }
+  function getUsedGroupCount(id) {
+    return graph.nodes.filter(function (n) { return n.type === "group" && n.groupId === id; }).length;
+  }
   function setStatus(message, kind) {
     $("assemblyStatus").textContent = message;
     $("assemblyStatus").className = "status-text" + (kind ? " " + kind : "");
@@ -25,18 +37,28 @@
     const item = document.createElement("button");
     item.type = "button";
     const owned = type !== "group" || G.isGroupOwned(symbol);
-    item.className = "assembly-tool-block " + (type === "atom" ? "atom-tool" : "group-tool") + (owned ? "" : " locked");
-    item.draggable = owned;
-    item.disabled = !owned;
+    const limit = type === "group" ? getGroupLimit(symbol) : Infinity;
+    const used = type === "group" ? getUsedGroupCount(symbol) : 0;
+    const available = owned && (type !== "group" || used < limit);
+    item.className = "assembly-tool-block " + (type === "atom" ? "atom-tool" : "group-tool") + (available ? "" : " locked");
+    item.draggable = available;
+    item.disabled = !available;
     item.dataset.blockType = type;
     item.dataset.blockId = symbol;
     const groupData = type === "group" ? G.getFunctionalGroups().find(function (group) { return group.id === symbol; }) : null;
     const sourceName = { builtin: "内置", smarts: "SMARTS", rdkit: "RDKit", zenodo: "Zenodo" }[groupData && groupData.source] || "内置";
+    let badge = "";
+    if (type === "group") {
+      if (!owned) badge = "未拥有 · 商店购买";
+      else if (isFreeGroup(symbol)) badge = "免费 · ∞";
+      else badge = "剩余 " + Math.max(0, limit - used) + "/" + limit;
+    }
     item.innerHTML = '<strong>' + G.escapeHtml(name) + '</strong><small>' +
       G.escapeHtml(type === "atom" ? symbol : (G.GROUP_TEMPLATES.find(function (group) { return group.id === symbol; }).formulaContribution)) +
       '</small>' + (type === "group" ? '<small class="source-badge">' + sourceName + '</small>' +
-        '<small class="ownership-badge">' + (owned ? "已拥有" : "未拥有 · 商店购买") + '</small>' : "");
+        '<small class="ownership-badge">' + G.escapeHtml(badge) + '</small>' : "");
     item.addEventListener("dragstart", function (event) {
+      if (!available) { event.preventDefault(); return; }
       event.dataTransfer.setData("application/x-chemgame-block", JSON.stringify({ type: type, id: symbol }));
       event.dataTransfer.effectAllowed = "copy";
     });
@@ -50,9 +72,16 @@
   }
   function newId(prefix) { return prefix + "-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
   function addBlock(type, id, x, y) {
-    if (type === "group" && !G.isGroupOwned(id)) {
-      G.toast("尚未拥有该官能团积木，请先前往商店购买", "error");
-      return;
+    if (type === "group") {
+      if (!G.isGroupOwned(id)) {
+        G.toast("尚未拥有该官能团积木，请先前往商店购买", "error");
+        return;
+      }
+      const limit = getGroupLimit(id);
+      if (getUsedGroupCount(id) >= limit) {
+        G.toast("该官能团固定库存已用完，不能继续添加", "error");
+        return;
+      }
     }
     const node = {
       id: newId(type === "atom" ? "atom" : "group"), type: type,
@@ -68,6 +97,7 @@
     selectedNodeId = node.id;
     invalidateAnalysis();
     renderGraph();
+    renderTools();
   }
   function blockCoordinates(event) {
     const rect = $("assemblyCanvas").getBoundingClientRect();
@@ -175,15 +205,27 @@
     selectedNodeId = null;
     invalidateAnalysis();
     renderGraph();
+    renderTools();
   }
   function duplicateSelected() {
     const node = graph.nodes.find(function (item) { return item.id === selectedNodeId; });
     if (!node) { G.toast("请先选择要复制的积木", "error"); return; }
+    if (node.type === "group") {
+      if (!G.isGroupOwned(node.groupId)) {
+        G.toast("尚未拥有该官能团积木", "error");
+        return;
+      }
+      if (getUsedGroupCount(node.groupId) >= getGroupLimit(node.groupId)) {
+        G.toast("该官能团固定库存已用完，不能复制", "error");
+        return;
+      }
+    }
     const copy = Object.assign({}, node, { id: newId(node.type), x: Math.min(width - 35, node.x + 55), y: Math.min(height - 35, node.y + 35), bondsUsed: 0 });
     graph.nodes.push(copy);
     selectedNodeId = copy.id;
     invalidateAnalysis();
     renderGraph();
+    renderTools();
   }
   function clearCanvas(reset) {
     graph = { nodes: [], edges: [] };
@@ -193,6 +235,7 @@
     $("connectMode").classList.remove("active");
     invalidateAnalysis();
     renderGraph();
+    renderTools();
     if (reset) $("analysisStatus").textContent = "画布与连接工具已重置";
   }
   async function analyze() {
@@ -246,6 +289,7 @@
       $("analysisStatus").textContent = "分子已保存，固定库存已恢复";
       $("analysisStatus").className = "status-text success";
       G.toast("分子已保存到分子库");
+      renderTools();
     } catch (error) { G.toast(error.message, "error"); }
   }
 
