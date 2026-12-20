@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>分子组装 · 分子斗场</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="data/functional-groups.js"></script>
+  <script defer src="data/radicals.js"></script>
+  <script defer src="data/importers.js"></script>
+  <script defer src="game.js"></script>
+  <script defer src="assemble.js"></script>
+</head>
+<body class="assemble-page">
+  <header class="topbar">
+    <a class="brand" href="index.html"><span class="brand-mark">⬡</span> 分子斗场</a>
+    <nav><a href="index.html">实验室</a><a class="active" href="assemble.html">组装</a><a href="build.html">碳链构建</a><a href="shop.html">商店</a><a href="fight.html">闯关</a></nav>
+    <div class="top-actions"><label class="mode-control">显示模式 <button id="modeButton" class="button subtle"></button></label></div>
+  </header>
+  <main class="page-shell">
+    <section class="hero-panel compact">
+      <div><p class="eyebrow">MOLECULAR ASSEMBLY</p><h1>搭建你的<span>分子结构</span></h1><p class="muted">拖入积木、连接化学键；氢原子根据剩余价自动补全。</p></div>
+      <a class="button subtle" href="index.html">返回实验室</a>
+    </section>
+    <section class="assembly-workspace">
+      <aside class="panel assembly-toolbox">
+        <h2>原子</h2><p class="muted">拖拽到画布</p>
+        <div id="atomTools" class="assembly-tool-list"></div>
+        <h2>官能团</h2><p class="muted">整体积木，连接点数量有限</p>
+        <div id="groupTools" class="assembly-tool-list"></div>
+      </aside>
+      <section class="panel assembly-center">
+        <div class="section-heading"><div><p class="eyebrow">BUILD CANVAS</p><h2>结构画布</h2></div><span id="graphSummary" class="count-pill">0 个积木</span></div>
+        <div class="assembly-toolbar">
+          <label>键型 <select id="bondType"><option value="single">单键</option><option value="double">双键</option><option value="triple">三键</option></select></label>
+          <button id="connectMode" class="button">连接</button><button id="deleteSelected" class="button subtle">删除选中</button>
+          <button id="duplicateSelected" class="button subtle">复制选中</button>
+        </div>
+        <div id="assemblyCanvas" class="assembly-canvas" aria-label="分子结构积木画布">
+          <svg id="assemblyEdges" viewBox="0 0 1000 650" preserveAspectRatio="none" aria-hidden="true"></svg>
+          <div id="assemblyNodes" class="assembly-nodes"></div>
+          <div id="canvasHint" class="canvas-hint">从左侧拖入原子或官能团</div>
+        </div>
+        <div id="assemblyStatus" class="status-text" aria-live="polite">选择积木开始构建结构</div>
+      </section>
+      <aside class="panel assembly-preview">
+        <div class="section-heading"><div><p class="eyebrow">MOLECULE PREVIEW</p><h2>预览与性质</h2></div></div>
+        <div id="previewContent"><p class="muted">完成结构后点击“分析”。</p></div>
+      </aside>
+    </section>
+    <section class="panel assembly-actions">
+      <div><span id="analysisStatus" class="status-text" aria-live="polite">尚未分析</span><p class="muted">保存前需通过价键校验、完成性质分析并使用唯一系统命名。</p></div>
+      <div class="toolbar">
+        <button id="analyzeGraph" class="button primary">分析结构</button>
+        <button id="retryAnalysis" class="button" hidden>重试分析</button>
+        <button id="saveMolecule" class="button primary" disabled>保存为新分子</button>
+        <button id="clearCanvas" class="button">清空画布</button>
+        <button id="resetCanvas" class="button subtle">重置</button>
+      </div>
+    </section>
+  </main>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

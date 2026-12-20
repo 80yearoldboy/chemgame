@@ -1,0 +1,2136 @@
+/* game.js — 完整版 */
+(function () {
+  "use strict";
+
+  const STORAGE_KEY = "chemgame.v3";
+  const API_KEY_STORAGE = "chemgame.apiKey";
+  const API_BASE_URL_STORAGE = "chemgame.apiBaseUrl";
+  const INITIAL_CURRENCY = 100;
+  const LOOT_SAVE_COST = 50;
+  const MAX_MOLECULES = 30;
+  const PYROLYSIS_SHIELD_MS = 3000;
+  const GAS_FIELD_DURATION = 20000;
+  const AI_BACKOFF_MS = 30000;
+
+  const ELEMENTS = {
+    H: 1.008, He: 4.003, Li: 6.94, Be: 9.012, B: 10.81, C: 12.011, N: 14.007, O: 15.999,
+    F: 18.998, Ne: 20.180, Na: 22.990, Mg: 24.305, Al: 26.982, Si: 28.085, P: 30.974,
+    S: 32.06, Cl: 35.45, Ar: 39.948, K: 39.098, Ca: 40.078, Cr: 51.996, Mn: 54.938,
+    Fe: 55.845, Cu: 63.546, Zn: 65.38, Br: 79.904, Kr: 83.798, Ag: 107.868, I: 126.904,
+    Xe: 131.293, Ba: 137.327
+  };
+
+  const VALENCE_TABLE = {
+    C: [4], N: [3], O: [2], S: [2, 4, 6], P: [3, 5],
+    F: [1], Cl: [1], Br: [1], I: [1], H: [1]
+  };
+
+  const FREE_ATOM_GROUPS = ["fluoro", "chloro", "bromo", "iodo"];
+
+  const GROUP_TEMPLATES = [
+    { id: "hydroxyl", name: "-OH 羟基", formulaContribution: "OH", connectionPoints: 1, maxExternalBondOrder: 1, atomCount: 2, atoms: [{ symbol: "O" }], edges: [], connectionAtoms: [0], category: "羟基", price: 40, rarity: "common", description: "醇/酚类羟基", smarts: "[OX2H]" },
+    { id: "carboxyl", name: "-COOH 羧基", formulaContribution: "CO2H", connectionPoints: 1, maxExternalBondOrder: 1, atomCount: 4, atoms: [{ symbol: "C" }, { symbol: "O" }, { symbol: "O" }], edges: [{ from: 0, to: 1, type: "double" }, { from: 0, to: 2, type: "single" }], connectionAtoms: [0], category: "羧基", price: 60, rarity: "common", description: "羧酸官能团", smarts: "[CX3](=O)[OX2H1]" },
+    { id: "aldehyde", name: "-CHO 醛基", formulaContribution: "CHO", connectionPoints: 1, maxExternalBondOrder: 1, atomCount: 3, atoms: [{ symbol: "C" }, { symbol: "O" }], edges: [{ from: 0, to: 1, type: "double" }], connectionAtoms: [0], category: "醛基", price: 55, rarity: "common", description: "醛类官能团", smarts: "[CX3H1](=O)" },
+    { id: "ketone", name: "酮羰基", formulaContribution: "CO", connectionPoints: 2, maxExternalBondOrder: 2, atomCount: 2, atoms: [{ symbol: "C" }, { symbol: "O" }], edges: [{ from: 0, to: 1, type: "double" }], connectionAtoms: [0, 0], category: "羰基", price: 65, rarity: "common", description: "酮羰基", smarts: "[#6][CX3](=O)[#6]" },
+    { id: "amino", name: "-NH2 氨基", formulaContribution: "NH2", connectionPoints: 1, maxExternalBondOrder: 1, atomCount: 3, atoms: [{ symbol: "N" }], edges: [], connectionAtoms: [0], category: "氨基", price: 50, rarity: "common", description: "伯胺氨基", smarts: "[NX3H2]" },
+    { id: "nitro", name: "-NO2 硝基", formulaContribution: "NO2", connectionPoints: 1, maxExternalBondOrder: 1, atomCount: 3, atoms: [{ symbol: "N" }, { symbol: "O" }, { symbol: "O" }], edges: [{ from: 0, to: 1, type: "double" }, { from: 0, to: 2, type: "double" }], connectionAtoms: [0], category: "硝基", price: 80, rarity: "rare", description: "硝基", smarts: "[N+](=O)[O-]" },
+    { id: "sulfonic", name: "-SO3H 磺酸基", formulaContribution: "SO3H", connectionPoints: 1, maxExternalBondOrder: 1, atomCount: 5, atoms: [{ symbol: "S" }, { symbol: "O" }, { symbol: "O" }, { symbol: "O" }], edges: [{ from: 0, to: 1, type: "double" }, { from: 0, to: 2, type: "double" }, { from: 0, to: 3, type: "single" }], connectionAtoms: [0], category: "磺酸基", price: 120, rarity: "rare", description: "磺酸基", smarts: "S(=O)(=O)[OX2H1]" },
+    { id: "thiol", name: "-SH 巯基", formulaContribution: "SH", connectionPoints: 1, maxExternalBondOrder: 1, atomCount: 2, atoms: [{ symbol: "S" }], edges: [], connectionAtoms: [0], category: "巯基", price: 55, rarity: "common", description: "巯基", smarts: "[SX2H]" },
+    { id: "cyano", name: "-C≡N 氰基", formulaContribution: "CN", connectionPoints: 1, maxExternalBondOrder: 1, atomCount: 2, atoms: [{ symbol: "C" }, { symbol: "N" }], edges: [{ from: 0, to: 1, type: "triple" }], connectionAtoms: [0], category: "氰基", price: 90, rarity: "rare", description: "氰基，连接点碳端", smarts: "[CX2]#[NX1]" },
+    { id: "ester", name: "-COOR 酯基", formulaContribution: "CO2", connectionPoints: 2, maxExternalBondOrder: 2, atomCount: 3, atoms: [{ symbol: "C" }, { symbol: "O" }, { symbol: "O" }], edges: [{ from: 0, to: 1, type: "double" }, { from: 0, to: 2, type: "single" }], connectionAtoms: [0, 2], category: "酯基", price: 110, rarity: "rare", description: "酯基", smarts: "C(=O)[OX2][#6]" },
+    { id: "amide", name: "-CONH2 酰胺基", formulaContribution: "CONH2", connectionPoints: 1, maxExternalBondOrder: 1, atomCount: 5, atoms: [{ symbol: "C" }, { symbol: "O" }, { symbol: "N" }], edges: [{ from: 0, to: 1, type: "double" }, { from: 0, to: 2, type: "single" }], connectionAtoms: [0], category: "酰胺", price: 95, rarity: "rare", description: "酰胺基", smarts: "[NX3][CX3](=[OX1])" },
+    { id: "acylHalide", name: "-COX 酰卤", formulaContribution: "COCl", connectionPoints: 1, maxExternalBondOrder: 1, atomCount: 3, atoms: [{ symbol: "C" }, { symbol: "O" }, { symbol: "Cl" }], edges: [{ from: 0, to: 1, type: "double" }, { from: 0, to: 2, type: "single" }], connectionAtoms: [0], category: "酰卤", price: 100, rarity: "rare", description: "酰卤", smarts: "C(=O)[F,Cl,Br,I]" },
+    { id: "carbonyl", name: "-C=O 羰基", formulaContribution: "CO", connectionPoints: 2, maxExternalBondOrder: 2, atomCount: 2, atoms: [{ symbol: "C" }, { symbol: "O" }], edges: [{ from: 0, to: 1, type: "double" }], connectionAtoms: [0, 0], category: "羰基", price: 70, rarity: "common", description: "通用羰基", smarts: "[CX3]=[OX1]" },
+    { id: "alkene", name: "烯基 C=C", formulaContribution: "C2H2", connectionPoints: 2, maxExternalBondOrder: 2, atomCount: 4, atoms: [{ symbol: "C" }, { symbol: "C" }], edges: [{ from: 0, to: 1, type: "double" }], connectionAtoms: [0, 1], category: "烯基", price: 45, rarity: "common", description: "烯基", smarts: "[CX3]=[CX3]" },
+    { id: "alkyne", name: "炔基 C≡C", formulaContribution: "C2", connectionPoints: 2, maxExternalBondOrder: 2, atomCount: 2, atoms: [{ symbol: "C" }, { symbol: "C" }], edges: [{ from: 0, to: 1, type: "triple" }], connectionAtoms: [0, 1], category: "炔基", price: 60, rarity: "common", description: "炔基", smarts: "[CX2]#[CX2]" },
+    { id: "phenol", name: "酚羟基 Ar-OH", formulaContribution: "OH", connectionPoints: 1, maxExternalBondOrder: 1, atomCount: 2, atoms: [{ symbol: "O" }], edges: [], connectionAtoms: [0], category: "酚羟基", price: 70, rarity: "common", description: "酚羟基", smarts: "[OX2H][c]" },
+    { id: "phenyl", name: "苯基 C6H5-", formulaContribution: "C6H5", connectionPoints: 1, maxExternalBondOrder: 1, atomCount: 11, atoms: [{ symbol: "C", aromatic: true }, { symbol: "C", aromatic: true }, { symbol: "C", aromatic: true }, { symbol: "C", aromatic: true }, { symbol: "C", aromatic: true }, { symbol: "C", aromatic: true }], edges: [{ from: 0, to: 1, type: "aromatic" }, { from: 1, to: 2, type: "aromatic" }, { from: 2, to: 3, type: "aromatic" }, { from: 3, to: 4, type: "aromatic" }, { from: 4, to: 5, type: "aromatic" }, { from: 5, to: 0, type: "aromatic" }], connectionAtoms: [0], category: "芳基", price: 150, rarity: "rare", description: "苯基", smarts: "c1ccccc1" },
+    { id: "benzene", name: "苯环 C6H5-", formulaContribution: "C6H5", connectionPoints: 1, maxExternalBondOrder: 1, atomCount: 11, atoms: [{ symbol: "C", aromatic: true }, { symbol: "C", aromatic: true }, { symbol: "C", aromatic: true }, { symbol: "C", aromatic: true }, { symbol: "C", aromatic: true }, { symbol: "C", aromatic: true }], edges: [{ from: 0, to: 1, type: "aromatic" }, { from: 1, to: 2, type: "aromatic" }, { from: 2, to: 3, type: "aromatic" }, { from: 3, to: 4, type: "aromatic" }, { from: 4, to: 5, type: "aromatic" }, { from: 5, to: 0, type: "aromatic" }], connectionAtoms: [0], category: "芳基", price: 150, rarity: "rare", description: "苯环", smarts: "c1ccccc1" },
+    { id: "methyl", name: "甲基 -CH3", formulaContribution: "CH3", connectionPoints: 1, maxExternalBondOrder: 1, atomCount: 4, atoms: [{ symbol: "C" }], edges: [], connectionAtoms: [0], category: "烷基", price: 35, rarity: "common", description: "甲基", smarts: "[CH3]" },
+    { id: "ethyl", name: "乙基 -C2H5", formulaContribution: "C2H5", connectionPoints: 1, maxExternalBondOrder: 1, atomCount: 7, atoms: [{ symbol: "C" }, { symbol: "C" }], edges: [{ from: 0, to: 1, type: "single" }], connectionAtoms: [0], category: "烷基", price: 50, rarity: "common", description: "乙基", smarts: "[CH2][CH3]" },
+    { id: "ether", name: "-O- 醚键", formulaContribution: "O", connectionPoints: 2, maxExternalBondOrder: 2, atomCount: 1, atoms: [{ symbol: "O" }], edges: [], connectionAtoms: [0, 0], category: "醚键", price: 65, rarity: "common", description: "桥接两个碳", smarts: "[OD2]([#6])[#6]" },
+    { id: "fluoro", name: "-F 氟", formulaContribution: "F", connectionPoints: 1, maxExternalBondOrder: 1, atomCount: 1, atoms: [{ symbol: "F" }], edges: [], connectionAtoms: [0], category: "卤素", price: 0, rarity: "common", description: "氟取代基（免费）", smarts: "[F]" },
+    { id: "chloro", name: "-Cl 氯", formulaContribution: "Cl", connectionPoints: 1, maxExternalBondOrder: 1, atomCount: 1, atoms: [{ symbol: "Cl" }], edges: [], connectionAtoms: [0], category: "卤素", price: 0, rarity: "common", description: "氯取代基（免费）", smarts: "[Cl]" },
+    { id: "bromo", name: "-Br 溴", formulaContribution: "Br", connectionPoints: 1, maxExternalBondOrder: 1, atomCount: 1, atoms: [{ symbol: "Br" }], edges: [], connectionAtoms: [0], category: "卤素", price: 0, rarity: "common", description: "溴取代基（免费）", smarts: "[Br]" },
+    { id: "iodo", name: "-I 碘", formulaContribution: "I", connectionPoints: 1, maxExternalBondOrder: 1, atomCount: 1, atoms: [{ symbol: "I" }], edges: [], connectionAtoms: [0], category: "卤素", price: 0, rarity: "common", description: "碘取代基（免费）", smarts: "[I]" }
+  ];
+
+  const DEFAULT_PROPERTIES = {
+    acidity: 0, basicity: 0, oxidizability: 1, reducibility: 1,
+    stability: 6, flammability: 4, toxicity: 1, corrosiveness: 1,
+    decompositionTemperature: 400, notes: ""
+  };
+
+  const TOOLS = [
+    { id: "alcohol_lamp", name: "酒精灯", type: "temperature", delta: 30, price: 0, cooldown: 8000, color: "#fb923c", description: "+30°C" },
+    { id: "heat_pack", name: "加热包", type: "temperature", delta: 40, price: 35, cooldown: 10000, color: "#fb923c", description: "+40°C" },
+    { id: "bunsen_burner", name: "本生灯", type: "temperature", delta: 60, price: 55, cooldown: 12000, color: "#f97316", description: "+60°C" },
+    { id: "heating_mantle", name: "电热套", type: "temperature", delta: 80, price: 70, cooldown: 14000, color: "#ef4444", description: "+80°C" },
+    { id: "ice_bath", name: "冰水浴", type: "temperature", delta: -30, price: 35, cooldown: 10000, color: "#38bdf8", description: "-30°C" },
+    { id: "dry_ice", name: "干冰", type: "temperature", delta: -50, price: 55, cooldown: 12000, color: "#38bdf8", description: "-50°C" },
+    { id: "liquid_nitrogen", name: "液氮", type: "temperature", delta: -100, price: 85, cooldown: 15000, color: "#60a5fa", description: "-100°C" },
+    { id: "nitrogen_shield", name: "氮气保护", type: "shield", delta: 0, gas: "N2", price: 120, cooldown: 20000, duration: 15000, color: "#a3e635", description: "15秒护盾，随后20秒冷却" },
+    { id: "argon_shield", name: "氩气保护", type: "shield", delta: 0, gas: "Ar", price: 150, cooldown: 20000, duration: 15000, color: "#a3e635", description: "15秒护盾，随后20秒冷却" },
+    { id: "helium_shield", name: "氦气保护", type: "shield", delta: 0, gas: "He", price: 160, cooldown: 20000, duration: 15000, color: "#a3e635", description: "15秒护盾，随后20秒冷却" },
+    { id: "pyrolysis", name: "热裂解反应器", type: "pyrolysis", delta: 0, price: 90, cooldown: 25000, color: "#fb923c", description: "主动触发热裂解（需≥100°C）" }
+  ];
+
+  const FRAGMENTS = [
+    { id: "methyl", name: "甲基", formulaContribution: "CH3", category: "烷基", price: 25 },
+    { id: "methylene", name: "亚甲基", formulaContribution: "CH2", category: "烷基", price: 20 },
+    { id: "hydroxyl", name: "羟基", formulaContribution: "OH", category: "羟基", price: 25 },
+    { id: "carbonyl", name: "羰基", formulaContribution: "CO", category: "羰基", price: 30 },
+    { id: "carboxyl", name: "羧基", formulaContribution: "CO2H", category: "羧基", price: 40 },
+    { id: "amino", name: "氨基", formulaContribution: "NH2", category: "氨基", price: 30 },
+    { id: "vinyl", name: "乙烯基", formulaContribution: "C2H3", category: "烯基", price: 35 },
+    { id: "phenyl", name: "苯基", formulaContribution: "C6H5", category: "芳基", price: 55 },
+    { id: "methyl-radical", name: "甲基自由基碎片", formulaContribution: "CH3", category: "自由基", price: 45 },
+    { id: "hydroxy-radical", name: "羟基自由基碎片", formulaContribution: "OH", category: "自由基", price: 45 }
+  ];
+
+  const AMMUNITION = [
+    { id: "hcl", name: "盐酸", formula: "HCl", type: "acid", price: 45, color: "#fb7185", cooldownMs: 1050, description: "强酸" },
+    { id: "hbr", name: "氢溴酸", formula: "HBr", type: "acid", price: 55, color: "#fb7185", cooldownMs: 1050, description: "强酸" },
+    { id: "hf", name: "氢氟酸", formula: "HF", type: "acid", price: 55, color: "#fb7185", cooldownMs: 1050, description: "弱酸" },
+    { id: "hclo4", name: "高氯酸", formula: "HClO4", type: "acid", price: 75, color: "#fb7185", cooldownMs: 1100, description: "强酸/氧化性" },
+    { id: "h2so4", name: "浓硫酸", formula: "H2SO4", type: "acid", price: 60, color: "#fb7185", cooldownMs: 1100, description: "强酸/脱水" },
+    { id: "hno3", name: "浓硝酸", formula: "HNO3", type: "acid", price: 55, color: "#fb7185", cooldownMs: 1100, description: "强酸/氧化性" },
+    { id: "naoh", name: "氢氧化钠", formula: "NaOH", type: "base", price: 45, color: "#60a5fa", cooldownMs: 1050, description: "强碱" },
+    { id: "koh", name: "氢氧化钾", formula: "KOH", type: "base", price: 50, color: "#60a5fa", cooldownMs: 1050, description: "强碱" },
+    { id: "baoh2", name: "氢氧化钡", formula: "Ba(OH)2", type: "base", price: 60, color: "#60a5fa", cooldownMs: 1100, description: "强碱" },
+    { id: "nanh2", name: "氨基钠", formula: "NaNH2", type: "base", price: 65, color: "#60a5fa", cooldownMs: 1100, description: "强碱" },
+    { id: "caoh2", name: "氢氧化钙", formula: "Ca(OH)2", type: "base", price: 55, color: "#60a5fa", cooldownMs: 1050, description: "中强碱" },
+    { id: "kmno4", name: "高锰酸钾", formula: "KMnO4", type: "oxidizer", price: 65, color: "#c084fc", cooldownMs: 1150, description: "强氧化剂" },
+    { id: "h2o2", name: "过氧化氢", formula: "H2O2", type: "oxidizer", price: 50, color: "#c084fc", cooldownMs: 1050, description: "氧化剂" },
+    { id: "k2cr2o7", name: "重铬酸钾", formula: "K2Cr2O7", type: "oxidizer", price: 70, color: "#c084fc", cooldownMs: 1150, description: "强氧化剂" },
+    { id: "o3-oxidizer", name: "臭氧", formula: "O3", type: "oxidizer", price: 60, color: "#c084fc", cooldownMs: 1150, description: "极强氧化剂" },
+    { id: "na2o2", name: "过氧化钠", formula: "Na2O2", type: "oxidizer", price: 55, color: "#c084fc", cooldownMs: 1100, description: "强氧化剂" },
+    { id: "naclo", name: "次氯酸钠", formula: "NaClO", type: "oxidizer", price: 50, color: "#c084fc", cooldownMs: 1050, description: "氧化剂" },
+    { id: "oxygen", name: "氧气", formula: "O2", type: "oxidizer", price: 35, color: "#c084fc", cooldownMs: 1000, description: "助燃/氧化" },
+    { id: "h2", name: "氢气", formula: "H2", type: "reducer", price: 35, color: "#34d399", cooldownMs: 1000, description: "还原剂" },
+    { id: "zn", name: "锌粉", formula: "Zn", type: "reducer", price: 40, color: "#34d399", cooldownMs: 1000, description: "还原剂" },
+    { id: "na2so3", name: "亚硫酸钠", formula: "Na2SO3", type: "reducer", price: 45, color: "#34d399", cooldownMs: 1050, description: "还原剂" },
+    { id: "nabh4", name: "硼氢化钠", formula: "NaBH4", type: "reducer", price: 60, color: "#34d399", cooldownMs: 1150, description: "强还原剂" },
+    { id: "lialh4", name: "氢化铝锂", formula: "LiAlH4", type: "reducer", price: 75, color: "#34d399", cooldownMs: 1200, description: "强还原剂" },
+    { id: "n2h4", name: "肼", formula: "N2H4", type: "reducer", price: 55, color: "#34d399", cooldownMs: 1100, description: "还原剂" },
+    { id: "co-reducer", name: "一氧化碳", formula: "CO", type: "reducer", price: 45, color: "#34d399", cooldownMs: 1000, description: "还原剂" },
+    { id: "water", name: "水", formula: "H2O", type: "neutral", price: 20, color: "#38bdf8", cooldownMs: 900, description: "水解" },
+    { id: "catalyst", name: "催化剂", formula: "cat.", type: "catalyst", price: 65, color: "#e879f9", cooldownMs: 1200, description: "催化剂" },
+    { id: "gas-f2", name: "氟气", formula: "F2", type: "active_gas", price: 130, color: "#a78bfa", cooldownMs: 1500, description: "室温剧烈反应，生成气体域" },
+    { id: "gas-cl2", name: "氯气", formula: "Cl2", type: "active_gas", price: 110, color: "#a78bfa", cooldownMs: 1400, description: "卤代/加成，生成气体域" },
+    { id: "gas-o3", name: "臭氧气体", formula: "O3", type: "active_gas", price: 140, color: "#a78bfa", cooldownMs: 1600, description: "强氧化气体域" },
+    { id: "gas-o2", name: "氧气域", formula: "O2", type: "active_gas", price: 80, color: "#a78bfa", cooldownMs: 1200, description: "助燃气体域" },
+    { id: "gas-h2", name: "氢气域", formula: "H2", type: "active_gas", price: 90, color: "#a78bfa", cooldownMs: 1200, description: "还原性气体域" },
+    { id: "gas-nh3", name: "氨气", formula: "NH3", type: "active_gas", price: 100, color: "#a78bfa", cooldownMs: 1300, description: "碱性气体域" },
+    { id: "gas-so2", name: "二氧化硫", formula: "SO2", type: "active_gas", price: 110, color: "#a78bfa", cooldownMs: 1400, description: "酸性还原气体域" },
+    { id: "methyl-radical", name: "甲基自由基", formula: "CH3·", type: "radical", effectId: "methyl", price: 65, color: "#fbbf24", cooldownMs: 1350, description: "目标分解温度-20°C" },
+    { id: "hydroxyl-radical", name: "羟基自由基", formula: "·OH", type: "radical", effectId: "hydroxyl", price: 65, color: "#fbbf24", cooldownMs: 1350, description: "目标稳定性-2、氧化性+2" },
+    { id: "chlorine-radical", name: "氯自由基", formula: "Cl·", type: "radical", effectId: "chlorine", price: 60, color: "#fbbf24", cooldownMs: 1300, description: "目标毒性+2、易燃性-1" },
+    { id: "phenyl-radical", name: "苯基自由基", formula: "C6H5·", type: "radical", effectId: "phenyl", price: 75, color: "#fbbf24", cooldownMs: 1400, description: "下一发冷却-30%，8秒" },
+    { id: "allyl-radical", name: "烯丙基自由基", formula: "C3H5·", type: "radical", effectId: "allyl", price: 70, color: "#fbbf24", cooldownMs: 1350, description: "移动速度+15%，8秒" },
+    { id: "amino-radical", name: "氨基自由基", formula: "·NH2", type: "radical", effectId: "amino", price: 65, color: "#fbbf24", cooldownMs: 1350, description: "目标碱性+2、酸性-1" },
+    { id: "carboxyl-radical", name: "羧基自由基", formula: "·COOH", type: "radical", effectId: "carboxyl", price: 75, color: "#fbbf24", cooldownMs: 1400, description: "目标酸性+2" },
+    { id: "peroxy-radical", name: "过氧自由基", formula: "ROO·", type: "radical", effectId: "peroxy", price: 70, color: "#fbbf24", cooldownMs: 1400, description: "目标氧化性+2、稳定性-1" }
+  ];
+
+  const RADICAL_EFFECTS = [
+    { id: "methyl", name: "甲基自由基", description: "目标分解温度 −20°C（最低 50°C）", apply: function (c) { alter(c, "decompositionTemperature", -20, 50, 2000); } },
+    { id: "hydroxyl", name: "羟基自由基", description: "目标稳定性 −2、氧化性 +2", apply: function (c) { alter(c, "stability", -2); alter(c, "oxidizability", 2); } },
+    { id: "chlorine", name: "氯自由基", description: "目标毒性 +2、易燃性 −1", apply: function (c) { alter(c, "toxicity", 2); alter(c, "flammability", -1); } },
+    { id: "phenyl", name: "苯基自由基", description: "触发者下一发子弹冷却缩短 30%，持续 8 秒", apply: function (c) { c.actorBuffs = c.actorBuffs || {}; c.actorBuffs.cooldownMultiplier = 0.7; c.actorBuffs.expiresAt = Date.now() + 8000; } },
+    { id: "allyl", name: "烯丙基自由基", description: "触发者移动速度 +15%，持续 8 秒", apply: function (c) { c.actorBuffs = c.actorBuffs || {}; c.actorBuffs.speedMultiplier = 1.15; c.actorBuffs.expiresAt = Date.now() + 8000; } },
+    { id: "amino", name: "氨基自由基", description: "目标碱性 +2、酸性 −1", apply: function (c) { alter(c, "basicity", 2); alter(c, "acidity", -1); } },
+    { id: "carboxyl", name: "羧基自由基", description: "目标酸性 +2", apply: function (c) { alter(c, "acidity", 2); } },
+    { id: "peroxy", name: "过氧自由基", description: "目标氧化性 +2、稳定性 −1", apply: function (c) { alter(c, "oxidizability", 2); alter(c, "stability", -1); } },
+    { id: "benzyl", name: "苄基自由基", description: "目标稳定性 −1", apply: function (c) { alter(c, "stability", -1); } },
+    { id: "phenoxy", name: "苯氧自由基", description: "目标氧化性 +2", apply: function (c) { alter(c, "oxidizability", 2); } },
+    { id: "diazomethyl", name: "二氮甲基自由基", description: "目标稳定性 −1、氧化性 +1", apply: function (c) { alter(c, "stability", -1); alter(c, "oxidizability", 1); } },
+    { id: "external", name: "外部自由基", description: "本地通用效果：目标稳定性 −1", apply: function (c) { alter(c, "stability", -1); } }
+  ];
+
+  function alter(context, key, amount, min, max) {
+    if (!context || !context.target || !context.target.properties) return;
+    const lower = min === undefined ? 0 : min;
+    const upper = max === undefined ? 10 : max;
+    context.target.properties[key] = Math.max(lower, Math.min(upper,
+      (Number(context.target.properties[key]) || 0) + amount));
+  }
+
+  function getGroupTemplate(id) { return GROUP_TEMPLATES.find(function (item) { return item.id === id; }) || null; }
+  function deepClone(value) { return JSON.parse(JSON.stringify(value)); }
+  function escapeHtml(text) {
+    return String(text == null ? "" : text).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+  function bondOrder(type) {
+    return type === "double" ? 2 : type === "triple" ? 3 : type === "aromatic" ? 1.5 : type === "single" ? 1 : 0;
+  }
+
+  function parseFormula(formula) {
+    if (typeof formula !== "string" || !formula.trim()) return null;
+    const input = formula.replace(/[·•]/g, "");
+    let index = 0;
+    function parseGroup(nested) {
+      const counts = {};
+      let found = false;
+      while (index < input.length) {
+        const char = input[index];
+        if (char === ")") {
+          if (!nested) return null;
+          index++;
+          return { counts: counts, found: found };
+        }
+        if (char === "(") {
+          index++;
+          const inner = parseGroup(true);
+          if (!inner || !inner.found) return null;
+          let digits = "";
+          while (/\d/.test(input[index] || "")) digits += input[index++];
+          const multiplier = digits ? Number(digits) : 1;
+          if (!Number.isSafeInteger(multiplier) || multiplier < 1) return null;
+          Object.keys(inner.counts).forEach(function (element) {
+            counts[element] = (counts[element] || 0) + inner.counts[element] * multiplier;
+          });
+          found = true;
+          continue;
+        }
+        const match = input.slice(index).match(/^([A-Z][a-z]?)(\d*)/);
+        if (!match || !Object.prototype.hasOwnProperty.call(ELEMENTS, match[1])) return null;
+        index += match[1].length;
+        let digits = "";
+        while (/\d/.test(input[index] || "")) digits += input[index++];
+        const amount = digits ? Number(digits) : 1;
+        if (!Number.isSafeInteger(amount) || amount < 1) return null;
+        counts[match[1]] = (counts[match[1]] || 0) + amount;
+        found = true;
+      }
+      return nested ? null : { counts: counts, found: found };
+    }
+    const result = parseGroup(false);
+    if (!result || !result.found || index !== input.length) return null;
+    return result.counts;
+  }
+
+  function calcMolarMass(formula) {
+    const counts = parseFormula(formula);
+    if (!counts) return null;
+    const mass = Object.keys(counts).reduce(function (sum, element) {
+      return sum + ELEMENTS[element] * counts[element];
+    }, 0);
+    return Math.round((mass + Number.EPSILON) * 100) / 100;
+  }
+
+  function isOrganicFormula(formula) {
+    const counts = parseFormula(formula);
+    if (!counts || !counts.C) return false;
+    const inorganic = ["CO", "CO2", "H2CO3", "Na2CO3", "NaHCO3", "CaCO3", "K2CO3", "HCN", "NaCN", "KCN", "CS2", "CCl4"];
+    return inorganic.indexOf(formula) === -1;
+  }
+
+  function orderFormula(counts) {
+    const keys = Object.keys(counts).filter(function (key) { return counts[key] > 0; });
+    keys.sort(function (a, b) {
+      if (a === "C") return -1;
+      if (b === "C") return 1;
+      if (a === "H") return b === "C" ? 1 : -1;
+      if (b === "H") return a === "C" ? -1 : 1;
+      return a.localeCompare(b);
+    });
+    return keys.map(function (key) { return key + (counts[key] === 1 ? "" : counts[key]); }).join("");
+  }
+
+  function validateGraph(graph) {
+    if (!graph || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges) || !graph.nodes.length) {
+      return { valid: false, error: "分子图必须包含节点和边数组" };
+    }
+    const nodes = new Map(), used = new Map(), connectionCount = new Map(), connectionOrder = new Map(), edgeKeys = new Set();
+    for (const node of graph.nodes) {
+      if (!node || typeof node.id !== "string" || !node.id || nodes.has(node.id)) return { valid: false, error: "节点 ID 缺失或重复" };
+      if (node.type === "atom") {
+        if (!Object.prototype.hasOwnProperty.call(VALENCE_TABLE, node.symbol)) return { valid: false, error: "不支持的原子：" + node.symbol };
+        used.set(node.id, 0);
+      } else if (node.type === "group") {
+        const template = getGroupTemplate(node.groupId);
+        if (!template) return { valid: false, error: "找不到官能团模板：" + (node.groupId || "") };
+        if (!isGroupOwned(node.groupId)) return { valid: false, error: "尚未拥有官能团积木：" + template.name + "，请先前往商店购买" };
+        connectionCount.set(node.id, 0); connectionOrder.set(node.id, 0);
+      } else return { valid: false, error: "节点类型必须是 atom 或 group" };
+      nodes.set(node.id, node);
+    }
+    for (const edge of graph.edges) {
+      if (!edge || !nodes.has(edge.from) || !nodes.has(edge.to) || edge.from === edge.to) return { valid: false, error: "化学键端点无效" };
+      const order = bondOrder(edge.type);
+      if (!order) return { valid: false, error: "不支持的键类型" };
+      if ((nodes.get(edge.from).type === "group" || nodes.get(edge.to).type === "group") && order !== 1) {
+        return { valid: false, error: "官能团连接点仅支持单键" };
+      }
+      const key = [edge.from, edge.to].sort().join("|");
+      if (edgeKeys.has(key)) return { valid: false, error: "两个节点之间不能重复连接" };
+      edgeKeys.add(key);
+      [edge.from, edge.to].forEach(function (id) {
+        if (used.has(id)) used.set(id, used.get(id) + order);
+        else { connectionCount.set(id, connectionCount.get(id) + 1); connectionOrder.set(id, connectionOrder.get(id) + order); }
+      });
+    }
+    for (const node of graph.nodes) {
+      if (node.type === "atom") {
+        const max = VALENCE_TABLE[node.symbol][VALENCE_TABLE[node.symbol].length - 1];
+        if (used.get(node.id) > max) return { valid: false, error: node.symbol + " 超出最大价键数 " + max };
+        node.bondsUsed = used.get(node.id);
+      } else {
+        const template = getGroupTemplate(node.groupId);
+        const count = connectionCount.get(node.id);
+        if (count > template.connectionPoints || connectionOrder.get(node.id) > template.maxExternalBondOrder) {
+          return { valid: false, error: template.name + " 最多允许 " + template.connectionPoints + " 个外部连接点" };
+        }
+        node.bondsUsed = count;
+      }
+    }
+    const visited = new Set(), pending = [graph.nodes[0].id];
+    while (pending.length) {
+      const id = pending.pop();
+      if (visited.has(id)) continue;
+      visited.add(id);
+      graph.edges.forEach(function (edge) {
+        if (edge.from === id && !visited.has(edge.to)) pending.push(edge.to);
+        else if (edge.to === id && !visited.has(edge.from)) pending.push(edge.from);
+      });
+    }
+    if (visited.size !== graph.nodes.length) return { valid: false, error: "所有积木必须连接成同一分子" };
+    return { valid: true, error: "" };
+  }
+
+  function graphToFormula(graph) {
+    const validation = validateGraph(graph);
+    if (!validation.valid) throw new Error(validation.error);
+    const counts = {};
+    graph.nodes.forEach(function (node) {
+      if (node.type === "group") {
+        const template = getGroupTemplate(node.groupId);
+        const contribution = parseFormula(template.formulaContribution);
+        if (!contribution) throw new Error("官能团化学式无效：" + node.groupId);
+        Object.keys(contribution).forEach(function (element) { counts[element] = (counts[element] || 0) + contribution[element]; });
+        const missingConnections = Math.max(0, template.connectionPoints - (Number(node.bondsUsed) || 0));
+        if (missingConnections) counts.H = (counts.H || 0) + missingConnections;
+        return;
+      }
+      counts[node.symbol] = (counts[node.symbol] || 0) + 1;
+      const allowed = VALENCE_TABLE[node.symbol];
+      const used = Number(node.bondsUsed) || 0;
+      const target = allowed.find(function (valence) { return valence >= used; });
+      if (target === undefined) throw new Error(node.symbol + " 的价键数不合法");
+      const hydrogens = target - used;
+      if (hydrogens > 0) counts.H = (counts.H || 0) + hydrogens;
+    });
+    return orderFormula(counts);
+  }
+
+  function graphToSmiles(graph) {
+    const validation = validateGraph(graph);
+    if (!validation.valid) return "";
+    const atoms = [], edges = [], anchors = new Map(), groupConnections = new Map();
+    graph.nodes.forEach(function (node) {
+      if (node.type === "atom") {
+        const index = atoms.push({ symbol: node.symbol, aromatic: false }) - 1;
+        anchors.set(node.id, [index]); return;
+      }
+      const template = getGroupTemplate(node.groupId), offset = atoms.length;
+      template.atoms.forEach(function (atom) { atoms.push({ symbol: atom.symbol, aromatic: !!atom.aromatic }); });
+      template.edges.forEach(function (edge) { edges.push({ from: offset + edge.from, to: offset + edge.to, type: edge.type }); });
+      anchors.set(node.id, template.connectionAtoms.map(function (index) { return offset + index; }));
+      groupConnections.set(node.id, 0);
+    });
+    graph.edges.forEach(function (edge) {
+      const fromNode = graph.nodes.find(function (node) { return node.id === edge.from; });
+      const toNode = graph.nodes.find(function (node) { return node.id === edge.to; });
+      function takeAnchor(node) {
+        const list = anchors.get(node.id);
+        if (node.type !== "group") return list[0];
+        const cursor = groupConnections.get(node.id) || 0;
+        groupConnections.set(node.id, cursor + 1);
+        return list[cursor];
+      }
+      edges.push({ from: takeAnchor(fromNode), to: takeAnchor(toNode), type: edge.type });
+    });
+    const adjacency = atoms.map(function () { return []; });
+    edges.forEach(function (edge) {
+      adjacency[edge.from].push({ to: edge.to, type: edge.type });
+      adjacency[edge.to].push({ to: edge.from, type: edge.type });
+    });
+    const visited = new Set();
+    let hasCycle = false;
+    function bondText(type) { return type === "double" ? "=" : type === "triple" ? "#" : type === "aromatic" ? ":" : ""; }
+    function walk(index, parent) {
+      if (visited.has(index)) { hasCycle = true; return ""; }
+      visited.add(index);
+      const atom = atoms[index];
+      let output = atom.aromatic ? atom.symbol.toLowerCase() : atom.symbol;
+      const children = adjacency[index].filter(function (link) { return link.to !== parent; });
+      children.forEach(function (link, childIndex) {
+        const part = bondText(link.type) + walk(link.to, index);
+        if (childIndex < children.length - 1) output += "(" + part + ")";
+        else output += part;
+      });
+      return output;
+    }
+    const result = walk(0, -1);
+    return hasCycle || visited.size !== atoms.length ? "" : result;
+  }
+
+  function graphTopology(graph) {
+    if (!graph || !Array.isArray(graph.nodes) || !graph.nodes.length) return null;
+    const atoms = [], edges = [], anchors = new Map(), cursors = new Map();
+    graph.nodes.forEach(function (node) {
+      if (node.type === "atom") { anchors.set(node.id, [atoms.push(node.symbol) - 1]); return; }
+      const template = getGroupTemplate(node.groupId), offset = atoms.length;
+      template.atoms.forEach(function (atom) { atoms.push(atom.symbol); });
+      template.edges.forEach(function (edge) { edges.push({ from: offset + edge.from, to: offset + edge.to, type: edge.type }); });
+      anchors.set(node.id, template.connectionAtoms.map(function (index) { return offset + index; }));
+      cursors.set(node.id, 0);
+    });
+    graph.edges.forEach(function (edge) {
+      function anchor(id) {
+        const node = graph.nodes.find(function (item) { return item.id === id; });
+        if (node.type !== "group") return anchors.get(id)[0];
+        const index = cursors.get(id) || 0;
+        cursors.set(id, index + 1);
+        return anchors.get(id)[index];
+      }
+      edges.push({ from: anchor(edge.from), to: anchor(edge.to), type: edge.type });
+    });
+    const degrees = atoms.map(function () { return 0; });
+    const adjacency = atoms.map(function () { return []; });
+    edges.forEach(function (edge) {
+      degrees[edge.from]++; degrees[edge.to]++;
+      adjacency[edge.from].push({ to: edge.to, type: edge.type });
+      adjacency[edge.to].push({ to: edge.from, type: edge.type });
+    });
+    return { atoms: atoms, degrees: degrees, adjacency: adjacency };
+  }
+
+  function isTricyanomethaneTopology(molecule) {
+    if (molecule.formula !== "C4HN3") return false;
+    const topology = graphTopology(molecule.graph);
+    if (!topology || topology.atoms.length !== 7 ||
+      topology.atoms.filter(function (symbol) { return symbol === "C"; }).length !== 4 ||
+      topology.atoms.filter(function (symbol) { return symbol === "N"; }).length !== 3) return false;
+    return topology.atoms.some(function (symbol, center) {
+      if (symbol !== "C" || topology.degrees[center] !== 3) return false;
+      return topology.adjacency[center].every(function (link) {
+        if (link.type !== "single" || topology.atoms[link.to] !== "C") return false;
+        const nitrileNitrogen = topology.adjacency[link.to].find(function (other) {
+          return other.to !== center && topology.atoms[other.to] === "N" && other.type === "triple";
+        });
+        return topology.degrees[link.to] === 2 && !!nitrileNitrogen;
+      });
+    });
+  }
+
+  function isTricyanoamineTopology(molecule) {
+    if (molecule.formula !== "C3N4") return false;
+    const topology = graphTopology(molecule.graph);
+    if (!topology || topology.atoms.length !== 7 ||
+      topology.atoms.filter(function (symbol) { return symbol === "C"; }).length !== 3 ||
+      topology.atoms.filter(function (symbol) { return symbol === "N"; }).length !== 4) return false;
+    return topology.atoms.some(function (symbol, center) {
+      if (symbol !== "N" || topology.degrees[center] !== 3) return false;
+      return topology.adjacency[center].every(function (link) {
+        if (link.type !== "single" || topology.atoms[link.to] !== "C") return false;
+        const nitrileNitrogen = topology.adjacency[link.to].find(function (other) {
+          return other.to !== center && topology.atoms[other.to] === "N" && other.type === "triple";
+        });
+        return topology.degrees[link.to] === 2 && !!nitrileNitrogen;
+      });
+    });
+  }
+
+  function knownIsomerName(molecule) {
+    if (!molecule) return "";
+    const text = ((molecule.smiles || "") + " " + (molecule.condensedFormula || "")).replace(/\s+/g, "");
+    const formula = molecule.formula || "";
+    if (formula === "C3N4") return "三氰基胺";
+    if (formula === "C4HN3" && (isTricyanomethaneTopology(molecule) || /HC\(CN\)3|C\(C#N\)3/.test(text))) return "三氰基甲烷";
+    if (formula === "C2H6O") {
+      if (/COC|CH3OCH3/.test(text)) return "甲醚";
+      if (/CCO|CH3CH2OH/.test(text)) return "乙醇";
+    }
+    if (formula === "C3H8O") {
+      if (/CC\(C\)O|CH3CH\(OH\)CH3|CH3CHOHCH3/.test(text)) return "2-丙醇";
+      if (/CCCO|CH3CH2CH2OH/.test(text)) return "1-丙醇";
+      if (/COCC|CH3OCH2CH3|CCOC/.test(text)) return "甲乙醚";
+    }
+    if (formula === "C4H10") {
+      const topology = graphTopology(molecule.graph);
+      if (topology) {
+        const heavy = topology.atoms.map(function (symbol, index) { return { symbol: symbol, degree: topology.degrees[index] }; });
+        const degrees = heavy.filter(function (a) { return a.symbol === "C"; }).map(function (a) { return a.degree; }).sort().join(",");
+        if (degrees === "1,1,1,3") return "2-甲基丙烷";
+        if (degrees === "1,1,2,2") return "丁烷";
+      }
+      if (/CC\(C\)C|CH\(CH3\)3/.test(text)) return "2-甲基丙烷";
+      if (/CCCC|CH3CH2CH2CH3/.test(text)) return "丁烷";
+    }
+    if (formula === "C2H4O2") {
+      if (/COC=O|HCOOCH3/.test(text)) return "甲酸甲酯";
+      if (/CC\(=O\)O|CH3COOH/.test(text)) return "乙酸";
+    }
+    if (formula === "C3H6O2") {
+      if (/CC\(=O\)OC|CH3COOCH3/.test(text)) return "乙酸甲酯";
+      if (/CCOC=O|HCOOCH2CH3/.test(text)) return "甲酸乙酯";
+      if (/CCC\(=O\)O|CH3CH2COOH/.test(text)) return "丙酸";
+    }
+    return "";
+  }
+
+  function getFunctionalGroups() {
+    const result = GROUP_TEMPLATES.map(function (item) { return Object.assign({}, item, { source: "builtin" }); });
+    if (window.ChemDataImporters && typeof window.ChemDataImporters.getFunctionalGroups === "function") {
+      const extra = window.ChemDataImporters.getFunctionalGroups() || [];
+      extra.forEach(function (item) { if (!result.some(function (g) { return g.id === item.id; })) result.push(item); });
+    }
+    const slot = StorageAdapter.getActiveSlot();
+    const unlocked = slot && slot.externalDataUnlocked && slot.externalDataUnlocked.groups || {};
+    Object.keys(unlocked).forEach(function (id) {
+      if (!result.some(function (g) { return g.id === id; })) result.push(unlocked[id]);
+    });
+    return result;
+  }
+
+  function isGroupOwned(groupId, slotId) {
+    if (FREE_ATOM_GROUPS.indexOf(groupId) !== -1) return true;
+    const slot = StorageAdapter.getSlot(slotId);
+    return !!(slot && slot.fixedInventory && slot.fixedInventory.groups && Number(slot.fixedInventory.groups[groupId]) > 0);
+  }
+
+  function getTools() { return TOOLS.map(function (tool) { return Object.assign({}, tool); }); }
+  function isToolOwned(toolId, slotId) {
+    const slot = StorageAdapter.getSlot(slotId);
+    return !!(slot && Number(slot.toolInventory && slot.toolInventory[toolId]) > 0);
+  }
+
+  function getRadicals() {
+    const result = [];
+    const builtinDefs = [
+      { id: "methyl", name: "甲基自由基", formula: "CH3·", effectId: "methyl", price: 65, description: "目标分解温度-20°C" },
+      { id: "hydroxyl", name: "羟基自由基", formula: "·OH", effectId: "hydroxyl", price: 65, description: "目标稳定性-2、氧化性+2" },
+      { id: "chlorine", name: "氯自由基", formula: "Cl·", effectId: "chlorine", price: 60, description: "目标毒性+2、易燃性-1" },
+      { id: "phenyl", name: "苯基自由基", formula: "C6H5·", effectId: "phenyl", price: 75, description: "下一发冷却-30%，8秒" },
+      { id: "allyl", name: "烯丙基自由基", formula: "C3H5·", effectId: "allyl", price: 70, description: "移动速度+15%，8秒" },
+      { id: "amino", name: "氨基自由基", formula: "·NH2", effectId: "amino", price: 65, description: "目标碱性+2、酸性-1" },
+      { id: "carboxyl", name: "羧基自由基", formula: "·COOH", effectId: "carboxyl", price: 75, description: "目标酸性+2" },
+      { id: "peroxy", name: "过氧自由基", formula: "ROO·", effectId: "peroxy", price: 70, description: "目标氧化性+2、稳定性-1" },
+      { id: "benzyl", name: "苄基自由基", formula: "C6H5CH2·", effectId: "benzyl", price: 80, description: "目标稳定性-1" },
+      { id: "phenoxy", name: "苯氧自由基", formula: "C6H5O·", effectId: "phenoxy", price: 80, description: "目标氧化性+2" },
+      { id: "diazomethyl", name: "二氮甲基自由基", formula: "CHN2·", effectId: "diazomethyl", price: 85, description: "目标稳定性-1、氧化性+1" }
+    ];
+    builtinDefs.forEach(function (r) { result.push(Object.assign({ source: "builtin" }, r)); });
+    if (window.ChemDataImporters && typeof window.ChemDataImporters.getRadicals === "function") {
+      const extra = window.ChemDataImporters.getRadicals() || [];
+      extra.forEach(function (item) { if (!result.some(function (r) { return r.id === item.id; })) result.push(item); });
+    }
+    const slot = StorageAdapter.getActiveSlot();
+    const unlocked = slot && slot.externalDataUnlocked && slot.externalDataUnlocked.radicals || {};
+    Object.keys(unlocked).forEach(function (id) { if (!result.some(function (r) { return r.id === id; })) result.push(unlocked[id]); });
+    return result;
+  }
+
+  function getFragments() {
+    const groups = getFunctionalGroups();
+    const byId = new Map(FRAGMENTS.map(function (item) { return [item.id, Object.assign({}, item)]; }));
+    groups.forEach(function (group) {
+      if (group.source !== "builtin" && !group.onSale) return;
+      const current = byId.get(group.id);
+      if (current) { current.source = group.source; current.nameEn = group.nameEn; }
+      else byId.set(group.id, {
+        id: group.id, name: group.name, nameEn: group.nameEn, formulaContribution: group.formulaContribution,
+        category: group.category, price: group.price, source: group.source, smarts: group.smarts,
+        connectionPoints: group.connectionPoints
+      });
+    });
+    return Array.from(byId.values()).filter(function (item) { return !!getGroupTemplate(item.id) || FRAGMENTS.some(function (f) { return f.id === item.id; }); });
+  }
+
+  function getAmmunition() {
+    const result = AMMUNITION.map(function (ammo) { return Object.assign({}, ammo); });
+    const knownIds = new Set(result.map(function (ammo) { return ammo.id; }));
+    const effectsPresent = new Set(result.filter(function (ammo) { return ammo.type === "radical"; }).map(function (ammo) { return ammo.effectId; }));
+    getRadicals().forEach(function (radical) {
+      if (radical.source !== "builtin" && !radical.onSale) return;
+      const id = radical.source === "builtin" ? radical.id + "-radical" : radical.id;
+      if (knownIds.has(id)) return;
+      if (radical.source === "builtin" && effectsPresent.has(radical.effectId)) return;
+      result.push({
+        id: id, name: radical.name, formula: radical.formula, type: "radical",
+        effectId: radical.effectId, price: radical.price, color: "#fbbf24", cooldownMs: 1350,
+        source: radical.source,
+        sourceName: radical.source === "builtin" ? "内置" :
+          ({ radlogk: "RadLogk", nist: "NIST", smarts: "SMARTS", rdkit: "RDKit", zenodo: "Zenodo" }[radical.source] || "外部导入"),
+        description: radical.description
+      });
+      knownIds.add(id); effectsPresent.add(radical.effectId);
+    });
+    return result;
+  }
+
+  function matchLocalGroups(molecule, fragmentIds) {
+    const result = [];
+    const add = function (name) { if (name && result.indexOf(name) < 0) result.push(name); };
+    const graph = molecule && molecule.graph;
+    const groupIds = new Set();
+    if (graph && Array.isArray(graph.nodes)) {
+      graph.nodes.forEach(function (node) {
+        if (node.type === "group" && node.groupId) {
+          groupIds.add(node.groupId);
+          const tpl = getGroupTemplate(node.groupId);
+          if (tpl) add(tpl.category || tpl.name.replace(/^-[^-]+\s*/, "").replace(/^[A-Za-z0-9=≡-]+\s*/, ""));
+        }
+      });
+    }
+    const text = ((molecule && molecule.condensedFormula) || "") + " " + ((molecule && molecule.smiles) || "");
+    const clean = text.replace(/\s+/g, "");
+    if (/COOH|C\(=O\)O|CO2H/.test(clean) || groupIds.has("carboxyl")) add("羧基");
+    if (/CHO|C=O(?!\w)/.test(clean) && !/COOH|C\(=O\)O/.test(clean) && (groupIds.has("aldehyde") || /CH3CHO|HCHO/.test(clean))) add("醛基");
+    if (/OH/.test(clean) && !/COOH|C\(=O\)O/.test(clean)) {
+      if (/c1ccccc1.*OH|Oc1ccccc1|C6H5OH/.test(clean) || groupIds.has("phenol")) add("酚羟基");
+      else add("羟基");
+    }
+    if (/NH2/.test(clean) && !/CONH2|C\(=O\)N/.test(clean)) add("氨基");
+    if (/NO2/.test(clean)) add("硝基");
+    if (/SO3H/.test(clean)) add("磺酸基");
+    if (/SH/.test(clean) && !/SO/.test(clean)) add("巯基");
+    if (/CN|C#N/.test(clean) && !/N\(CN\)3/.test(clean)) add("氰基");
+    if (/COO|COOC/.test(clean) && !/COOH/.test(clean)) add("酯基");
+    if (/CONH2|C\(=O\)N/.test(clean)) add("酰胺基");
+    if (/C=C/.test(clean)) add("烯基");
+    if (/C#C/.test(clean)) add("炔基");
+    if (/c1ccccc1|C6H5|C6H6/.test(clean)) add("苯环");
+    if (/C-O-C|COC|CCOC|COCC/.test(clean) || groupIds.has("ether")) add("醚键");
+    if (/\bF\b|F|Cl|Br|I/.test(clean) && !/HCl|HBr|HF|HI/.test(clean) && /CH\d*[FClBrI]|[FClBrI]/.test(clean)) add("卤代");
+    if (graph && Array.isArray(graph.nodes)) {
+      graph.nodes.forEach(function (node) {
+        if (node.type === "atom" && node.symbol === "N") {
+          const used = graph.edges.reduce(function (sum, edge) {
+            if (edge.from !== node.id && edge.to !== node.id) return sum;
+            return sum + bondOrder(edge.type);
+          }, 0);
+          if (used <= 1 && !result.includes("氨基")) add("氨基");
+        }
+      });
+    }
+    if (!result.length) add("烷烃");
+    if (Array.isArray(fragmentIds)) {
+      fragmentIds.forEach(function (id) { const tpl = getGroupTemplate(id); if (tpl && tpl.category) add(tpl.category); });
+    }
+    return result;
+  }
+
+  function getMoleculeRadius(molecule) {
+    const mass = molecule ? (Number(molecule.molarMass) || calcMolarMass(molecule.formula) || 16) : 16;
+    return Math.max(28, Math.min(64, 26 + Math.sqrt(mass) * 1.6));
+  }
+
+  function sanitizeSkeletalSvg(svgString) {
+    if (typeof svgString !== "string" || !svgString.trim() || typeof DOMParser === "undefined") return "";
+    try {
+      const doc = new DOMParser().parseFromString(svgString, "image/svg+xml");
+      const root = doc.documentElement;
+      const allowed = new Set(["svg", "g", "path", "line", "polyline", "polygon", "circle", "rect", "text", "tspan"]);
+      const safeAttributes = new Set([
+        "xmlns", "viewbox", "width", "height", "x", "y", "x1", "x2", "y1", "y2", "cx", "cy",
+        "r", "rx", "ry", "d", "points", "fill", "stroke", "stroke-width", "stroke-linecap",
+        "stroke-linejoin", "opacity", "fill-opacity", "transform", "text-anchor", "font-size",
+        "font-family", "role", "aria-label"
+      ]);
+      if (!root || root.localName.toLowerCase() !== "svg" || doc.querySelector("parsererror")) return "";
+      const nodes = Array.from(root.querySelectorAll("*")).concat([root]);
+      for (const node of nodes) {
+        if (!allowed.has(node.localName.toLowerCase())) return "";
+        for (const attr of Array.from(node.attributes)) {
+          const name = attr.name.toLowerCase(), value = attr.value.trim().toLowerCase();
+          if (name.startsWith("on") || !safeAttributes.has(name) ||
+            value.indexOf("javascript:") !== -1 || value.indexOf("data:") !== -1 || value.indexOf("url(") !== -1) return "";
+        }
+      }
+      root.setAttribute("viewBox", root.getAttribute("viewBox") || "0 0 240 100");
+      root.setAttribute("role", "img"); root.setAttribute("aria-label", "分子键线式");
+      return new XMLSerializer().serializeToString(root);
+    } catch (_) { return ""; }
+  }
+
+  function renderSmilesToSkeletalSvg(smiles) {
+    if (typeof smiles !== "string" || !smiles.trim()) return "";
+    const tokens = smiles.match(/Cl|Br|[A-Z][a-z]?|[cnops]|=|#|\(|\)|\d/g);
+    if (!tokens) return "";
+    const atoms = [], bonds = [], stack = [];
+    let prev = -1, pendingBond = 1, ring = {};
+    tokens.forEach(function (tok) {
+      if (tok === "(") { stack.push(prev); return; }
+      if (tok === ")") { prev = stack.pop(); return; }
+      if (tok === "=") { pendingBond = 2; return; }
+      if (tok === "#") { pendingBond = 3; return; }
+      if (/^\d$/.test(tok)) {
+        if (ring[tok] !== undefined) { bonds.push({ from: ring[tok], to: prev, order: pendingBond }); delete ring[tok]; }
+        else ring[tok] = prev;
+        pendingBond = 1; return;
+      }
+      if (/^[A-Za-z]/.test(tok)) {
+        const index = atoms.push(tok) - 1;
+        if (prev >= 0) bonds.push({ from: prev, to: index, order: pendingBond });
+        pendingBond = 1; prev = index;
+      }
+    });
+    if (atoms.length < 2) return "";
+    const coords = atoms.map(function (_, i) {
+      return { x: 28 + i * Math.min(40, 180 / Math.max(1, atoms.length - 1)), y: i % 2 ? 68 : 32 };
+    });
+    let svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 100">';
+    bonds.forEach(function (b) {
+      const p1 = coords[b.from], p2 = coords[b.to];
+      if (!p1 || !p2) return;
+      svg += '<line x1="' + p1.x + '" y1="' + p1.y + '" x2="' + p2.x + '" y2="' + p2.y + '" stroke="currentColor" stroke-width="3"/>';
+      if (b.order === 2) svg += '<line x1="' + p1.x + '" y1="' + (p1.y + 5) + '" x2="' + p2.x + '" y2="' + (p2.y + 5) + '" stroke="currentColor" stroke-width="2"/>';
+      else if (b.order === 3) {
+        svg += '<line x1="' + p1.x + '" y1="' + (p1.y - 4) + '" x2="' + p2.x + '" y2="' + (p2.y - 4) + '" stroke="currentColor" stroke-width="2"/>';
+        svg += '<line x1="' + p1.x + '" y1="' + (p1.y + 4) + '" x2="' + p2.x + '" y2="' + (p2.y + 4) + '" stroke="currentColor" stroke-width="2"/>';
+      }
+    });
+    atoms.forEach(function (atom, i) {
+      const p = coords[i], label = /^[cn]$/.test(atom) ? "" : atom.replace(/[&<>"]/g, "");
+      if (label && label !== "C") svg += '<text x="' + p.x + '" y="' + (p.y - 8) + '" text-anchor="middle" fill="currentColor" font-size="15">' + label + '</text>';
+    });
+    svg += "</svg>";
+    return sanitizeSkeletalSvg(svg);
+  }
+
+  function renderPropertyPanel(molecule, container, options) {
+    if (!container) return "";
+    if (!molecule) { container.innerHTML = '<p class="muted">尚无分子信息</p>'; return ""; }
+    const props = molecule.properties || DEFAULT_PROPERTIES;
+    const keys = ["acidity", "basicity", "oxidizability", "reducibility", "stability", "flammability", "toxicity", "corrosiveness"];
+    const labels = { acidity: "酸性", basicity: "碱性", oxidizability: "氧化性", reducibility: "还原性", stability: "稳定性", flammability: "易燃性", toxicity: "毒性", corrosiveness: "腐蚀性" };
+    const effects = options && Array.isArray(options.effects) ? options.effects : [];
+    const currentTemperature = options && Number.isFinite(options.temperature) ? options.temperature : null;
+    const markup = '<div class="property-panel-content"><div class="property-molecule">' + MoleculeDisplay.render(molecule) +
+      '</div><h3>' + escapeHtml(molecule.systematicName || "未命名分子") + '</h3><p>' + escapeHtml(molecule.formula || "") +
+      ' · ' + Number(molecule.molarMass || calcMolarMass(molecule.formula) || 0).toFixed(2) + ' g/mol</p>' +
+      '<p><strong>官能团：</strong>' + escapeHtml((molecule.functionalGroups || []).join("、") || "无") + '</p><div class="property-grid">' +
+      keys.map(function (key) {
+        const value = Math.max(0, Math.min(10, Number(props[key]) || 0));
+        return '<div class="property-meter"><span>' + labels[key] + '</span><b>' + value + '/10</b><i style="--value:' + (value * 10) + '%"></i></div>';
+      }).join("") + '</div><p class="decomposition-line">分解温度 ' + Number(props.decompositionTemperature || 400) +
+      '°C' + (currentTemperature === null ? "" : ' · 当前 ' + Math.round(currentTemperature) + '°C') + '</p>' +
+      (effects.length ? '<p class="effect-summary">效果：' + escapeHtml(effects.join("、")) + '</p>' : "") +
+      (props.notes ? '<p class="muted">' + escapeHtml(props.notes) + '</p>' : "") + '</div>';
+    container.innerHTML = markup;
+    return markup;
+  }
+
+  function validateMolecule(molecule) {
+    if (!molecule || typeof molecule !== "object") return { valid: false, error: "分子数据无效" };
+    const mass = calcMolarMass(molecule.formula);
+    if (mass === null) return { valid: false, error: "化学式无法解析" };
+    if (mass > 1000) return { valid: false, error: "相对分子质量不能超过 1000" };
+    if (!isOrganicFormula(molecule.formula) || molecule.isOrganic === false) return { valid: false, error: "必须是有机物" };
+    if (!String(molecule.systematicName || "").trim()) return { valid: false, error: "系统命名不能为空" };
+    if (!String(molecule.condensedFormula || "").trim()) return { valid: false, error: "结构简式不能为空" };
+    return { valid: true, molarMass: mass };
+  }
+
+  function getMaxStableProduct(products) {
+    const stable = (Array.isArray(products) ? products : []).filter(function (p) {
+      return p && p.isRadical !== true && p.formula && calcMolarMass(p.formula) !== null && calcMolarMass(p.formula) <= 1000;
+    }).map(function (p) { return Object.assign({}, p, { molarMass: calcMolarMass(p.formula) }); });
+    stable.sort(function (a, b) { return b.molarMass - a.molarMass; });
+    if (!stable.length) return { product: null, failed: false };
+    const product = stable[0];
+    return { product: product, failed: !isOrganicFormula(product.formula) || product.isOrganic === false };
+  }
+
+  function getMaxOrganicProduct(products) {
+    const organic = (Array.isArray(products) ? products : []).filter(function (p) {
+      if (!p || p.isRadical === true) return false;
+      const mass = calcMolarMass(p.formula);
+      if (mass === null || mass > 1000) return false;
+      return isOrganicFormula(p.formula) && p.isOrganic !== false;
+    }).map(function (p) { return Object.assign({}, p, { molarMass: calcMolarMass(p.formula) }); });
+    organic.sort(function (a, b) { return b.molarMass - a.molarMass; });
+    if (!organic.length) return { product: null, failed: true };
+    return { product: organic[0], failed: false };
+  }
+
+  function validateUniqueName(slot, systematicName, ignoreMoleculeId) {
+    return !(slot.molecules || []).some(function (m) { return m.systematicName === systematicName && m.id !== ignoreMoleculeId; });
+  }
+
+  function makeMethane() {
+    return {
+      id: "methane", systematicName: "甲烷", formula: "CH4", molarMass: 16.04,
+      smiles: "C", condensedFormula: "CH4", skeletalSvg: "", displayModeFallback: "condensed",
+      graph: { nodes: [{ id: "initial-carbon", type: "atom", symbol: "C", x: 120, y: 120, bondsUsed: 0 }], edges: [] },
+      buildMethod: "initial", isOrganic: true, fragments: [], functionalGroups: ["烷烃"],
+      properties: Object.assign({}, DEFAULT_PROPERTIES, { stability: 9, flammability: 8, decompositionTemperature: 600 }),
+      favorite: false, createdAt: Date.now(), sourceStage: 0
+    };
+  }
+
+  function makeSlot(id, name) {
+    const inventory = { groups: { hydroxyl: 1, carboxyl: 1 } };
+    const methane = makeMethane();
+    return {
+      id: id, name: name || ("存档 " + String(id).slice(-1)),
+      username: "玩家",
+      createdAt: Date.now(), updatedAt: Date.now(), currency: INITIAL_CURRENCY,
+      fixedInventory: deepClone(inventory), inventory: deepClone(inventory),
+      ammoInventory: {}, ammoSlots: [null, null, null],
+      toolInventory: { alcohol_lamp: 1 }, toolSlots: [null, null, null, null],
+      molecules: [methane], activeMoleculeId: methane.id,
+      maxMoleculeSlots: MAX_MOLECULES, unlockedStages: [1], stageStars: {},
+      settings: { sound: true, displayMode: "skeletal" }
+    };
+  }
+
+  function migrateGroupCounts(inventory) {
+    const result = {};
+    if (inventory && inventory.groups && typeof inventory.groups === "object" && !Array.isArray(inventory.groups)) {
+      Object.keys(inventory.groups).forEach(function (id) {
+        const count = Math.floor(Number(inventory.groups[id]) || 0);
+        if (count > 0) result[id] = count;
+      });
+      return result;
+    }
+    result.hydroxyl = 1; result.carboxyl = 1;
+    return result;
+  }
+
+  function normalizeSlot(slot, id) {
+    const base = makeSlot(id, slot && slot.name);
+    const s = Object.assign(base, slot || {});
+    s.id = id;
+    s.username = Array.from(String(s.username || "玩家").trim()).slice(0, 24).join("") || "玩家";
+    s.fixedInventory = s.fixedInventory && typeof s.fixedInventory === "object" ? s.fixedInventory : {};
+    s.fixedInventory.groups = migrateGroupCounts(s.fixedInventory);
+    s.inventory = deepClone(s.fixedInventory);
+    s.ammoInventory = s.ammoInventory && typeof s.ammoInventory === "object" ? s.ammoInventory : {};
+    s.ammoSlots = Array.isArray(s.ammoSlots) && s.ammoSlots.length === 3 ? s.ammoSlots : [null, null, null];
+    s.toolInventory = s.toolInventory && typeof s.toolInventory === "object" ? s.toolInventory : { alcohol_lamp: 1 };
+    s.toolSlots = Array.isArray(s.toolSlots) && s.toolSlots.length === 4 ? s.toolSlots : [null, null, null, null];
+    s.molecules = Array.isArray(s.molecules) ? s.molecules : [];
+    s.molecules = s.molecules.map(function (molecule) {
+      const m = Object.assign({}, molecule);
+      if (!m.graph || !Array.isArray(m.graph.nodes) || !Array.isArray(m.graph.edges)) m.graph = { nodes: [], edges: [] };
+      if (!["assemble", "react", "initial"].includes(m.buildMethod)) {
+        m.buildMethod = m.id === "methane" ? "initial" : (m.graph.nodes.length ? "assemble" : "initial");
+      }
+      return m;
+    });
+    if (!s.molecules.length) s.molecules = [makeMethane()];
+    s.maxMoleculeSlots = Math.max(1, Math.min(MAX_MOLECULES, Number(s.maxMoleculeSlots) || MAX_MOLECULES));
+    s.settings = Object.assign({ sound: true, displayMode: "skeletal" }, s.settings || {});
+    if (!["skeletal", "condensed", "formula"].includes(s.settings.displayMode)) s.settings.displayMode = "skeletal";
+    if (!s.molecules.some(function (m) { return m.id === s.activeMoleculeId; })) s.activeMoleculeId = s.molecules[0] ? s.molecules[0].id : null;
+    return s;
+  }
+
+  function migrateV2ToV3(oldData) {
+    if (!oldData || typeof oldData !== "object") return null;
+    const oldSlot = oldData.slot || oldData;
+    return { version: 3, activeSlotId: "slot_1", slots: { slot_1: normalizeSlot(oldSlot, "slot_1") } };
+  }
+
+  const StorageAdapter = {
+    read: function () {
+      let data = null;
+      try { data = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null"); } catch (e) { console.error("存档读取失败", e); }
+      if (data && data.version === 3 && data.slots && Object.keys(data.slots).length) {
+        Object.keys(data.slots).forEach(function (id) { data.slots[id] = normalizeSlot(data.slots[id], id); });
+        if (!data.slots[data.activeSlotId]) data.activeSlotId = Object.keys(data.slots)[0];
+      } else {
+        const migrated = data ? migrateV2ToV3(data) : null;
+        data = migrated || { version: 3, activeSlotId: "slot_1", slots: {} };
+        if (!migrated) {
+          data.slots.slot_1 = makeSlot("slot_1", "存档 1");
+          data.slots.slot_2 = makeSlot("slot_2", "存档 2");
+          data.slots.slot_3 = makeSlot("slot_3", "存档 3");
+        }
+        this.write(data);
+      }
+      return data;
+    },
+    write: function (data) {
+      data.version = 3;
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); }
+      catch (e) { toast("存档写入失败：" + e.message, "error"); throw e; }
+      window.dispatchEvent(new CustomEvent("chemgame:updated"));
+    },
+    getState: function () { return this.read(); },
+    getSlot: function (id) { const state = this.read(); return state.slots[id || state.activeSlotId] || null; },
+    getActiveSlot: function () { return this.getSlot(); },
+    updateSlot: function (id, updater) {
+      const state = this.read(), slot = state.slots[id || state.activeSlotId];
+      if (!slot) throw new Error("找不到存档槽");
+      updater(slot, state); slot.updatedAt = Date.now();
+      this.write(state); return slot;
+    },
+    setActiveSlot: function (id) {
+      const state = this.read();
+      if (!state.slots[id]) throw new Error("找不到存档槽");
+      state.activeSlotId = id;
+      state.slots[id].inventory = deepClone(state.slots[id].fixedInventory);
+      this.write(state);
+    },
+    createSlot: function () {
+      const state = this.read();
+      let n = 1; while (state.slots["slot_" + n]) n++;
+      const id = "slot_" + n;
+      state.slots[id] = makeSlot(id, "存档 " + n);
+      this.write(state); return id;
+    },
+    deleteSlot: function (id) {
+      const state = this.read();
+      if (Object.keys(state.slots).length <= 1) throw new Error("至少保留一个存档槽");
+      if (!state.slots[id]) throw new Error("找不到存档槽");
+      delete state.slots[id];
+      if (state.activeSlotId === id) state.activeSlotId = Object.keys(state.slots)[0];
+      state.slots[state.activeSlotId].inventory = deepClone(state.slots[state.activeSlotId].fixedInventory);
+      this.write(state);
+    },
+    exportSlot: function (id) {
+      const slot = this.getSlot(id);
+      if (!slot) throw new Error("找不到存档槽");
+      const clean = deepClone(slot); delete clean.apiKey;
+      return JSON.stringify({ version: 3, slot: clean }, null, 2);
+    },
+    importSlot: function (text) {
+      let parsed;
+      try { parsed = JSON.parse(text); } catch (_) { throw new Error("JSON 文件无法解析"); }
+      if (!parsed || parsed.version !== 3 || !parsed.slot || typeof parsed.slot !== "object") throw new Error("存档版本或结构无效");
+      const candidate = parsed.slot;
+      if (!Array.isArray(candidate.molecules) || candidate.molecules.length > MAX_MOLECULES) throw new Error("分子数量超出上限");
+      if (!Array.isArray(candidate.ammoSlots) || candidate.ammoSlots.length !== 3) throw new Error("弹槽数据无效");
+      if (candidate.toolSlots !== undefined && (!Array.isArray(candidate.toolSlots) || candidate.toolSlots.length !== 4)) throw new Error("工具槽数据无效");
+      candidate.molecules.forEach(function (m) {
+        if (!m || calcMolarMass(m.formula) === null || calcMolarMass(m.formula) > 1000) throw new Error("分子化学式或质量无效");
+      });
+      const state = this.read();
+      const id = state.slots[state.activeSlotId] ? state.activeSlotId : "slot_1";
+      state.slots[id] = normalizeSlot(candidate, id);
+      this.write(state);
+    },
+    getApiKey: function () { return localStorage.getItem(API_KEY_STORAGE) || ""; },
+    setApiKey: function (key) {
+      if (key) localStorage.setItem(API_KEY_STORAGE, key.trim());
+      else localStorage.removeItem(API_KEY_STORAGE);
+      resetAiStatus();
+    },
+    getApiBaseUrl: function () { return localStorage.getItem(API_BASE_URL_STORAGE) || ""; },
+    setApiBaseUrl: function (url) {
+      if (url) localStorage.setItem(API_BASE_URL_STORAGE, url.trim());
+      else localStorage.removeItem(API_BASE_URL_STORAGE);
+    }
+  };
+
+  function restoreFixedInventory(slotId) {
+    return StorageAdapter.updateSlot(slotId, function (slot) {
+      slot.fixedInventory.groups = slot.fixedInventory.groups || {};
+      slot.inventory = deepClone(slot.fixedInventory);
+    });
+  }
+
+  function toast(message, type) {
+    const host = document.getElementById("toast");
+    if (!host) { console[type === "error" ? "error" : "log"](message); return; }
+    host.textContent = message;
+    host.className = "toast show " + (type || "info");
+    clearTimeout(host._timer);
+    host._timer = setTimeout(function () { host.classList.remove("show"); }, 4200);
+  }
+
+  /* ================= 本地化学引擎 ================= */
+  function formulaCounts(formula) { return parseFormula(formula) || {}; }
+  function formulaCarbons(formula) { return formulaCounts(formula).C || 0; }
+
+  function computeLocalProperties(molecule, groups, formula, smiles) {
+    const counts = formulaCounts(formula), c = counts.C || 0;
+    const props = {
+      acidity: 0, basicity: 0, oxidizability: 1, reducibility: 1,
+      stability: 6, flammability: 4, toxicity: 1, corrosiveness: 1,
+      decompositionTemperature: 450, notes: "本地化学引擎估算"
+    };
+    const gset = new Set((groups || []).map(String));
+    const has = function (re) { return Array.from(gset).some(function (g) { return re.test(g); }); };
+    if (formula === "CH4") { props.stability = 9; props.flammability = 8; props.decompositionTemperature = 600; }
+    else if (c > 0) {
+      props.flammability = Math.min(9, 3 + c);
+      props.stability = Math.max(3, 8 - Math.floor(c / 2));
+      props.decompositionTemperature = Math.max(260, 520 - c * 35);
+    }
+    if (counts.N && counts.N >= 3 && c <= 3) {
+      props.stability = 2; props.toxicity = 6; props.oxidizability = 7; props.corrosiveness = 3;
+      props.flammability = 2; props.decompositionTemperature = 180;
+      props.notes = "本地化学引擎：高氮结构，热稳定性差/易分解";
+    }
+    if (has(/羧基/)) { props.acidity = Math.max(props.acidity, 8); props.corrosiveness += 4; props.stability += 2; props.decompositionTemperature = Math.min(props.decompositionTemperature, 350); }
+    if (has(/磺酸/)) { props.acidity = 9; props.corrosiveness += 6; props.decompositionTemperature = Math.min(props.decompositionTemperature, 320); }
+    if (has(/羟基|醇/)) { props.acidity += 1; props.flammability += 2; props.stability += 1; props.decompositionTemperature = Math.min(props.decompositionTemperature, 340); }
+    if (has(/酚羟基/)) { props.acidity += 4; props.toxicity += 2; props.decompositionTemperature = Math.min(props.decompositionTemperature, 380); }
+    if (has(/醛基/)) { props.oxidizability += 5; props.reducibility += 4; props.flammability += 2; props.toxicity += 2; props.stability -= 1; props.decompositionTemperature = Math.min(props.decompositionTemperature, 270); }
+    if (has(/酮|羰基/)) { props.oxidizability += 3; props.reducibility += 3; props.flammability += 2; props.decompositionTemperature = Math.min(props.decompositionTemperature, 300); }
+    if (has(/氨基/)) { props.basicity = Math.max(props.basicity, 7); props.toxicity += 2; props.decompositionTemperature = Math.min(props.decompositionTemperature, 310); }
+    if (has(/硝基/)) { props.oxidizability += 7; props.toxicity += 4; props.corrosiveness += 2; props.stability -= 1; props.decompositionTemperature = Math.min(props.decompositionTemperature, 240); }
+    if (has(/巯基/)) { props.acidity += 2; props.toxicity += 3; props.flammability += 3; props.decompositionTemperature = Math.min(props.decompositionTemperature, 250); }
+    if (has(/氰基/)) { props.toxicity += 5; props.stability += 2; props.decompositionTemperature = Math.min(props.decompositionTemperature, 400); }
+    if (has(/酯基/)) { props.flammability += 3; props.stability += 2; props.decompositionTemperature = Math.min(props.decompositionTemperature, 300); }
+    if (has(/酰胺/)) { props.stability += 4; props.decompositionTemperature = Math.min(props.decompositionTemperature, 340); }
+    if (has(/酰卤/)) { props.corrosiveness += 6; props.toxicity += 3; props.reducibility += 2; props.decompositionTemperature = Math.min(props.decompositionTemperature, 220); }
+    if (has(/醚键/)) { props.flammability += 5; props.oxidizability += 2; props.stability += 2; props.decompositionTemperature = Math.min(props.decompositionTemperature, 220); }
+    if (has(/烯基|烯烃/)) { props.oxidizability += 3; props.flammability += 5; props.stability -= 1; props.decompositionTemperature = Math.min(props.decompositionTemperature, 380); }
+    if (has(/炔基|炔烃/)) { props.flammability += 5; props.oxidizability += 2; props.stability -= 1; props.decompositionTemperature = Math.min(props.decompositionTemperature, 450); }
+    if (has(/苯环|芳香/)) { props.stability += 4; props.flammability += 4; props.toxicity += 2; props.decompositionTemperature = Math.max(props.decompositionTemperature, 550); }
+    if (has(/卤代|氯|溴|氟|碘/)) { props.corrosiveness += 3; props.toxicity += 2; props.flammability -= 1; }
+    if (counts.O >= 2 && !has(/羧基|酯基|醚键|羟基|醛基|酮|羰基/)) props.oxidizability += 2;
+    Object.keys(props).forEach(function (k) {
+      if (k === "decompositionTemperature" || k === "notes") return;
+      props[k] = Math.max(0, Math.min(10, Math.round(props[k])));
+    });
+    props.decompositionTemperature = Math.max(50, Math.min(2000, Math.round(props.decompositionTemperature)));
+    if (props.decompositionTemperature === 50) props.decompositionTemperature = 200;
+    return props;
+  }
+
+  function localCondensedFrom(molecule, graph, groups, formula) {
+    if (molecule.condensedFormula && molecule.condensedFormula.trim()) return molecule.condensedFormula.trim();
+    const smiles = (molecule.smiles || (graph && graph.nodes && graph.nodes.length ? graphToSmiles(graph) : "") || "").trim();
+    const map = {
+      "C": "CH4", "CC": "CH3CH3", "CCC": "CH3CH2CH3", "CCCC": "CH3CH2CH2CH3",
+      "CC(C)C": "CH3CH(CH3)CH3", "CCO": "CH3CH2OH", "COC": "CH3OCH3",
+      "CC=O": "CH3CHO", "CC(=O)O": "CH3COOH", "C=C": "CH2=CH2", "C#C": "CH≡CH",
+      "c1ccccc1": "C6H6", "CC#N": "CH3CN", "N#CC#N": "N(CN)3", "N(C#N)(C#N)C#N": "N(CN)3"
+    };
+    if (map[smiles]) return map[smiles];
+    if (formula === "C3N4") return "N(CN)3";
+    if (formula === "C4HN3") return "HC(CN)3";
+    if (smiles) return smiles.replace(/C\(=O\)O/g, "COOH").replace(/C=O/g, "CHO");
+    return formula || "";
+  }
+
+  function localSystematicName(molecule, groups, formula, smiles, condensed) {
+    const known = knownIsomerName(Object.assign({}, molecule, { smiles: smiles, condensedFormula: condensed }));
+    if (known) return known;
+    const c = formulaCarbons(formula);
+    const gset = (groups || []).map(String);
+    const has = function (re) { return gset.some(function (g) { return re.test(g); }); };
+    if (formula === "C3N4") return "三氰基胺";
+    if (formula === "C4HN3") return "三氰基甲烷";
+    if (c === 0) return molecule.systematicName || "无机物";
+    if (has(/羧基/)) { const names = { 1: "甲酸", 2: "乙酸", 3: "丙酸", 4: "丁酸", 5: "戊酸" }; return names[c] || (c + "碳羧酸"); }
+    if (has(/醛基/)) { const names = { 1: "甲醛", 2: "乙醛", 3: "丙醛", 4: "丁醛" }; return names[c] || (c + "碳醛"); }
+    if (has(/酮|羰基/)) { const names = { 3: "丙酮", 4: "丁酮", 5: "戊酮" }; return names[c] || (c + "碳酮"); }
+    if (has(/羟基/)) {
+      if (has(/苯环/)) return "苯酚";
+      const names = { 1: "甲醇", 2: "乙醇", 3: /CH\(OH\)|CC\(C\)O|2-丙/.test(condensed + smiles) ? "2-丙醇" : "1-丙醇", 4: "丁醇" };
+      return names[c] || (c + "碳醇");
+    }
+    if (has(/醚键/)) { const names = { 2: "甲醚", 3: "甲乙醚", 4: "乙醚" }; return names[c] || (c + "碳醚"); }
+    if (has(/氨基/)) { const names = { 1: "甲胺", 2: "乙胺", 3: "丙胺", 4: "丁胺" }; return names[c] || (c + "碳胺"); }
+    if (has(/硝基/)) { const names = { 1: "硝基甲烷", 2: "硝基乙烷", 3: "硝基丙烷" }; return names[c] || ("硝基" + c + "碳烷"); }
+    if (has(/磺酸/)) { const names = { 1: "甲磺酸", 2: "乙磺酸", 3: "丙磺酸" }; return names[c] || (c + "碳磺酸"); }
+    if (has(/氰基/)) { if (has(/苯环/)) return "苯甲腈"; const names = { 1: "甲腈", 2: "乙腈", 3: "丙腈", 4: "丁腈" }; return names[c] || (c + "碳腈"); }
+    if (has(/烯基|烯烃/)) { const names = { 2: "乙烯", 3: "丙烯", 4: "丁烯" }; return names[c] || (c + "碳烯"); }
+    if (has(/炔基|炔烃/)) { const names = { 2: "乙炔", 3: "丙炔", 4: "丁炔" }; return names[c] || (c + "碳炔"); }
+    if (has(/苯环|芳香/)) { if (c === 6) return "苯"; if (c === 7) return "甲苯"; return "苯系物"; }
+    if (has(/卤代|氯/)) return c === 1 ? "氯甲烷" : (c === 2 ? "氯乙烷" : "氯代烷");
+    const alkane = { 1: "甲烷", 2: "乙烷", 3: "丙烷", 4: "丁烷", 5: "戊烷", 6: "己烷", 7: "庚烷", 8: "辛烷" };
+    return alkane[c] || (c + "碳烷");
+  }
+
+  function localInferMolecule(molecule, fragments) {
+    const graph = molecule.graph && Array.isArray(molecule.graph.nodes) && Array.isArray(molecule.graph.edges) ? molecule.graph : { nodes: [], edges: [] };
+    let formula = molecule.formula, smiles = molecule.smiles || "";
+    if (graph.nodes.length) {
+      const gv = validateGraph(graph); if (!gv.valid) throw new Error(gv.error);
+      formula = graphToFormula(graph); if (!smiles) smiles = graphToSmiles(graph);
+    }
+    if (!formula || calcMolarMass(formula) === null) throw new Error("化学式无法解析或缺失");
+    if (calcMolarMass(formula) > 1000) throw new Error("相对分子质量不能超过 1000");
+    if (!isOrganicFormula(formula)) throw new Error("必须是有机物");
+    const localGroups = matchLocalGroups(Object.assign({}, molecule, { smiles: smiles, condensedFormula: localCondensedFrom(molecule, graph, [], formula) }), fragments || molecule.fragments || []);
+    const condensed = localCondensedFrom(molecule, graph, localGroups, formula);
+    const systematicName = localSystematicName(molecule, localGroups, formula, smiles, condensed);
+    const properties = computeLocalProperties(molecule, localGroups, formula, smiles);
+    const isOrganic = isOrganicFormula(formula);
+    const skeletalSvg = renderSmilesToSkeletalSvg(smiles);
+    return Object.assign({}, molecule, {
+      systematicName: systematicName, formula: formula, molarMass: calcMolarMass(formula), smiles: smiles,
+      condensedFormula: condensed, skeletalSvg: skeletalSvg, displayModeFallback: "condensed",
+      isOrganic: isOrganic, graph: deepClone(graph),
+      fragments: Array.from(new Set((fragments || molecule.fragments || []).concat(localGroups))),
+      functionalGroups: localGroups, properties: properties
+    });
+  }
+
+  function makeLocalProduct(systematicName, formula, smiles, condensedFormula, isOrganic, isRadical) {
+    if (!formula || calcMolarMass(formula) === null) return null;
+    return {
+      systematicName: systematicName, formula: formula, smiles: smiles || "", condensedFormula: condensedFormula || formula,
+      skeletalSvg: renderSmilesToSkeletalSvg(smiles || ""),
+      isOrganic: typeof isOrganic === "boolean" ? isOrganic : isOrganicFormula(formula),
+      isRadical: !!isRadical
+    };
+  }
+
+  function localJudgeReaction(target, projectile, temperature, context) {
+    const pType = projectile.type || "", pFormula = (projectile.formula || "").toUpperCase();
+    const gset = new Set((target.functionalGroups || []).map(String));
+    const text = ((target.smiles || "") + " " + (target.condensedFormula || "") + " " + (target.systematicName || "")).replace(/\s+/g, "");
+    const has = function (re) { return Array.from(gset).some(function (g) { return re.test(g); }) || re.test(text); };
+    const formula = target.formula || "", c = formulaCarbons(formula), temp = Number(temperature) || 25;
+    const flammable = Number(target.properties && target.properties.flammability) || 4;
+    const feasible = function (reason, products) { return { feasible: true, reason: reason || "本地化学引擎判定可行", products: (products || []).filter(Boolean) }; };
+    const infeasible = function (reason) { return { feasible: false, reason: reason || "本地化学引擎判定不可行", products: [] }; };
+
+    if (pType === "catalyst") return infeasible("催化剂单独不构成反应");
+
+    if (pType === "radical") {
+      const eff = projectile.effectId || "";
+      if (formula === "CH4") {
+        const stable = eff === "chlorine" ? makeLocalProduct("氯甲烷", "CH3Cl", "CCl", "CH3Cl", true, false)
+          : makeLocalProduct("甲醇", "CH3OH", "CO", "CH3OH", true, false);
+        return feasible("自由基夺氢/取代", [stable, makeLocalProduct("甲基自由基", "CH3", "[CH3]", "·CH3", true, true)]);
+      }
+      if (c >= 2) {
+        const rad = makeLocalProduct("乙基自由基", "C2H5", "CC[CH2]", "CH3CH2·", true, true);
+        if (eff === "methyl") return feasible("甲基自由基夺氢", [makeLocalProduct("甲烷", "CH4", "C", "CH4", true, false), rad]);
+        if (eff === "hydroxyl") return feasible("羟基自由基夺氢生成水", [makeLocalProduct("水", "H2O", "O", "H2O", false, false), rad]);
+        return feasible("自由基加成/氧化", [makeLocalProduct("乙醇", "C2H6O", "CCO", "CH3CH2OH", true, false), rad]);
+      }
+      return feasible("自由基反应", [makeLocalProduct("甲醇", "CH3OH", "CO", "CH3OH", true, false), makeLocalProduct("自由基中间体", "CH3", "[CH3]", "·CH3", true, true)]);
+    }
+
+    if (pFormula === "F2") {
+      if (c === 1) return feasible("氟气与甲烷剧烈取代", [makeLocalProduct("氟甲烷", "CH3F", "CF", "CH3F", true, false), makeLocalProduct("氟化氢", "HF", "F", "HF", false, false)]);
+      if (c === 2) return feasible("氟气与乙烷剧烈取代", [makeLocalProduct("氟乙烷", "C2H5F", "CCF", "CH3CH2F", true, false), makeLocalProduct("氟化氢", "HF", "F", "HF", false, false)]);
+      return feasible("氟气剧烈氟代", [makeLocalProduct(c + "氟代烷", "C" + c + "H" + Math.max(1, 2 * c + 1) + "F", "C".repeat(c) + "F", "C" + c + "F", true, false), makeLocalProduct("氟化氢", "HF", "F", "HF", false, false)]);
+    }
+
+    if (pFormula === "CL2" || (pType === "oxidizer" && pFormula === "CL2")) {
+      if (c === 1) return feasible("氯气与甲烷取代", [makeLocalProduct("氯甲烷", "CH3Cl", "CCl", "CH3Cl", true, false), makeLocalProduct("氯化氢", "HCl", "Cl", "HCl", false, false)]);
+      if (c === 2) return feasible("氯气与乙烷取代", [makeLocalProduct("氯乙烷", "C2H5Cl", "CCCl", "CH3CH2Cl", true, false), makeLocalProduct("氯化氢", "HCl", "Cl", "HCl", false, false)]);
+      if (has(/烯基|烯烃/)) return feasible("氯气与烯烃加成", [makeLocalProduct("1,2-二氯乙烷", "C2H4Cl2", "ClCCCl", "CH2ClCH2Cl", true, false)]);
+      if (c >= 2) return feasible("氯气卤代", [makeLocalProduct("氯代烷", "C2H5Cl", "CCCl", "CH3CH2Cl", true, false), makeLocalProduct("氯化氢", "HCl", "Cl", "HCl", false, false)]);
+    }
+
+    if (pType === "active_gas") {
+      if (pFormula === "O2") {
+        if (temp >= 300 || flammable >= 8) return feasible("高温燃烧氧化", [makeLocalProduct("二氧化碳", "CO2", "O=C=O", "CO2", false, false), makeLocalProduct("水", "H2O", "O", "H2O", false, false)]);
+        return infeasible("常温氧气不反应，需≥300°C或点燃");
+      }
+      if (pFormula === "O3") {
+        if (temp >= 300 || flammable >= 8) return feasible("高温/强氧化燃烧", [makeLocalProduct("二氧化碳", "CO2", "O=C=O", "CO2", false, false), makeLocalProduct("水", "H2O", "O", "H2O", false, false)]);
+        if (c === 2 && !has(/氧|醇|羧|醛|酮/)) return feasible("臭氧强氧化为乙酸", [makeLocalProduct("乙酸", "C2H4O2", "CC(=O)O", "CH3COOH", true, false)]);
+      }
+      if (pFormula === "H2") return localJudgeReaction(target, { type: "reducer", formula: "H2", name: "氢气" }, temperature, context);
+      if (pFormula === "NH3") {
+        if (has(/羧基/) || has(/酯基/) || has(/酰卤/)) return feasible("氨与羧酸衍生物成酰胺", [makeLocalProduct("乙酰胺", "C2H5NO", "CC(N)=O", "CH3CONH2", true, false)]);
+        return infeasible("氨气对该结构无有效反应");
+      }
+      if (pFormula === "SO2") return infeasible("二氧化硫对该结构无有效反应");
+    }
+
+    if (pType === "acid") {
+      if (has(/氨基/)) return feasible("胺与酸成盐", [makeLocalProduct("甲胺盐酸盐", "CH6ClN", "CN.[Cl-]", "CH3NH3Cl", true, false)]);
+      if (has(/烯基|烯烃/)) {
+        if (formula === "C2H4") return feasible("烯烃亲电加成", [makeLocalProduct("氯乙烷", "C2H5Cl", "CCCl", "CH3CH2Cl", true, false)]);
+        return feasible("烯烃加成", [makeLocalProduct("卤代烷", "C2H5Cl", "CCCl", "CH3CH2Cl", true, false)]);
+      }
+      if (has(/炔基|炔烃/)) return feasible("炔烃加成", [makeLocalProduct("氯乙烯", "C2H3Cl", "C=CCl", "CH2=CHCl", true, false)]);
+      if (has(/羟基/) && !has(/羧基/) && !has(/酚羟基/)) {
+        if (formula === "C2H6O") return feasible("醇与HX取代", [makeLocalProduct("氯乙烷", "C2H5Cl", "CCCl", "CH3CH2Cl", true, false), makeLocalProduct("水", "H2O", "O", "H2O", false, false)]);
+        if (formula === "CH4O") return feasible("甲醇与HX取代", [makeLocalProduct("氯甲烷", "CH3Cl", "CCl", "CH3Cl", true, false), makeLocalProduct("水", "H2O", "O", "H2O", false, false)]);
+        return feasible("醇与HX取代", [makeLocalProduct("卤代烃", "C2H5Cl", "CCCl", "CH3CH2Cl", true, false), makeLocalProduct("水", "H2O", "O", "H2O", false, false)]);
+      }
+      return infeasible("该强酸对饱和烷烃/羧酸/芳环无室温反应");
+    }
+
+    if (pType === "base") {
+      if (has(/羧基/)) {
+        if (formula === "C2H4O2") return feasible("羧酸中和", [makeLocalProduct("乙酸钠", "C2H3NaO2", "CC(=O)[O-].[Na+]", "CH3COONa", true, false), makeLocalProduct("水", "H2O", "O", "H2O", false, false)]);
+        return feasible("羧酸中和", [makeLocalProduct("羧酸钠", "C2H3NaO2", "CC(=O)[O-].[Na+]", "RCOONa", true, false), makeLocalProduct("水", "H2O", "O", "H2O", false, false)]);
+      }
+      if (has(/酯基/)) return feasible("酯碱性水解", [makeLocalProduct("乙酸钠", "C2H3NaO2", "CC(=O)[O-].[Na+]", "CH3COONa", true, false), makeLocalProduct("甲醇", "CH4O", "CO", "CH3OH", true, false)]);
+      if (has(/卤代|氯|溴/)) {
+        if (formula === "C2H5Cl") return feasible("卤代烃水解", [makeLocalProduct("乙醇", "C2H6O", "CCO", "CH3CH2OH", true, false), makeLocalProduct("氯化钠", "NaCl", "[Na+].[Cl-]", "NaCl", false, false)]);
+        if (formula === "CH3Cl") return feasible("卤代烃水解", [makeLocalProduct("甲醇", "CH4O", "CO", "CH3OH", true, false), makeLocalProduct("氯化钠", "NaCl", "[Na+].[Cl-]", "NaCl", false, false)]);
+      }
+      if (has(/酚羟基/)) return feasible("酚中和", [makeLocalProduct("苯酚钠", "C6H5NaO", "[O-]c1ccccc1.[Na+]", "C6H5ONa", true, false), makeLocalProduct("水", "H2O", "O", "H2O", false, false)]);
+      return infeasible("强碱对饱和烷烃无有效反应");
+    }
+
+    if (pType === "oxidizer") {
+      if (has(/醛基/)) {
+        if (formula === "C2H4O") return feasible("醛氧化为羧酸", [makeLocalProduct("乙酸", "C2H4O2", "CC(=O)O", "CH3COOH", true, false)]);
+        return feasible("醛氧化为羧酸", [makeLocalProduct("羧酸", "C2H4O2", "CC(=O)O", "RCOOH", true, false)]);
+      }
+      if (has(/羟基/) && !has(/羧基/) && !has(/酚羟基/)) {
+        if (formula === "C2H6O") return feasible("伯醇强氧化", [makeLocalProduct("乙酸", "C2H4O2", "CC(=O)O", "CH3COOH", true, false)]);
+        if (formula === "C3H8O") return feasible("仲醇氧化", [makeLocalProduct("丙酮", "C3H6O", "CC(=O)C", "CH3COCH3", true, false)]);
+        return feasible("醇氧化", [makeLocalProduct("羧酸/酮", "C2H4O2", "CC(=O)O", "CH3COOH", true, false)]);
+      }
+      if (has(/烯基|烯烃|炔基|炔烃/)) {
+        if (formula === "C2H4" || formula === "C2H2") return feasible("不饱和键强氧化", [makeLocalProduct("乙二酸", "C2H2O4", "OC(=O)C(=O)O", "HOOCCOOH", true, false)]);
+        return feasible("不饱和键氧化", [makeLocalProduct("乙二酸", "C2H2O4", "OC(=O)C(=O)O", "HOOCCOOH", true, false)]);
+      }
+      if (has(/苯环/)) return infeasible("无侧链芳环耐氧化");
+      if (c >= 1) {
+        if (temp >= 300 || (pFormula === "O3" && flammable >= 6)) return feasible("高温/强氧化燃烧生成无机物", [makeLocalProduct("二氧化碳", "CO2", "O=C=O", "CO2", false, false), makeLocalProduct("水", "H2O", "O", "H2O", false, false)]);
+        if (pFormula === "O3" && c === 2) return feasible("臭氧部分氧化为乙酸", [makeLocalProduct("乙酸", "C2H4O2", "CC(=O)O", "CH3COOH", true, false)]);
+        return infeasible("常温下该氧化剂对饱和烷烃不可行，需≥300°C");
+      }
+      return infeasible("常温下该氧化剂不可行");
+    }
+
+    if (pType === "reducer") {
+      if (has(/醛基|酮|羰基|羧基|酯基/)) {
+        if (formula === "C2H4O" || formula === "C2H4O2") return feasible("羰基/羧基还原为醇", [makeLocalProduct("乙醇", "C2H6O", "CCO", "CH3CH2OH", true, false)]);
+        if (formula === "C3H6O") return feasible("酮还原为醇", [makeLocalProduct("2-丙醇", "C3H8O", "CC(C)O", "CH3CH(OH)CH3", true, false)]);
+        return feasible("羰基还原为醇", [makeLocalProduct("醇", "C2H6O", "CCO", "CH3CH2OH", true, false)]);
+      }
+      if (has(/烯基|烯烃|炔基|炔烃/)) {
+        if (formula === "C2H4" || formula === "C2H2") return feasible("加氢还原", [makeLocalProduct("乙烷", "C2H6", "CC", "CH3CH3", true, false)]);
+      }
+      if (has(/硝基/)) return feasible("硝基还原为氨基", [makeLocalProduct("苯胺", "C6H7N", "Nc1ccccc1", "C6H5NH2", true, false)]);
+      return infeasible("还原剂对饱和结构无有效反应");
+    }
+
+    if (pType === "neutral") {
+      if (has(/酯基|酰胺基|酰卤/)) return feasible("水解反应", [makeLocalProduct("乙酸", "C2H4O2", "CC(=O)O", "CH3COOH", true, false), makeLocalProduct("甲醇", "CH4O", "CO", "CH3OH", true, false)]);
+      return infeasible("水对该结构不可行");
+    }
+    return infeasible("本地引擎：未知弹丸类型");
+  }
+
+  function localJudgePyrolysis(molecule, temperature, context) {
+    const temp = Number(temperature) || 25;
+    const decomp = Number(molecule && molecule.properties && molecule.properties.decompositionTemperature || 400);
+    if (temp < decomp) return { feasible: false, reason: "未达到分解温度", products: [] };
+    const formula = molecule.formula || "", c = formulaCarbons(formula), groups = (molecule.functionalGroups || []).join(" ");
+    const p = function (name, form, condensed, smiles, org) {
+      return { systematicName: name, formula: form, smiles: smiles || "", condensedFormula: condensed || form, skeletalSvg: renderSmilesToSkeletalSvg(smiles || ""), isOrganic: typeof org === "boolean" ? org : isOrganicFormula(form), isRadical: false };
+    };
+    if (formula === "CH4") return { feasible: true, reason: "甲烷高温裂解为炭黑和氢气", products: [p("碳", "C", "C", "[C]", false), p("氢气", "H2", "H2", "[H][H]", false)] };
+    if (formula === "C2H6") return { feasible: true, reason: "乙烷裂解", products: [p("乙烯", "C2H4", "CH2=CH2", "C=C", true), p("氢气", "H2", "H2", "[H][H]", false)] };
+    if (formula === "C3H8") return { feasible: true, reason: "丙烷裂解", products: [p("乙烯", "C2H4", "CH2=CH2", "C=C", true), p("甲烷", "CH4", "CH4", "C", true)] };
+    if (formula === "C4H10") return { feasible: true, reason: "丁烷裂解", products: [p("乙烷", "C2H6", "CH3CH3", "CC", true), p("乙烯", "C2H4", "CH2=CH2", "C=C", true)] };
+    if (formula === "C2H6O") {
+      if (/醚/.test(groups) || /COC/.test((molecule.smiles || "") + (molecule.condensedFormula || ""))) return { feasible: true, reason: "甲醚裂解", products: [p("甲醛", "CH2O", "HCHO", "C=O", true), p("甲烷", "CH4", "CH4", "C", true)] };
+      return { feasible: true, reason: "乙醇裂解脱水", products: [p("乙烯", "C2H4", "CH2=CH2", "C=C", true), p("水", "H2O", "H2O", "O", false)] };
+    }
+    if (formula === "C2H4O") return { feasible: true, reason: "乙醛裂解", products: [p("甲烷", "CH4", "CH4", "C", true), p("一氧化碳", "CO", "CO", "[C-]#[O+]", false)] };
+    if (formula === "C2H4O2") return { feasible: true, reason: "乙酸脱羧裂解", products: [p("甲烷", "CH4", "CH4", "C", true), p("二氧化碳", "CO2", "CO2", "O=C=O", false)] };
+    if (formula === "C3H6O2") return { feasible: true, reason: "丙酸脱羧裂解", products: [p("乙烷", "C2H6", "CH3CH3", "CC", true), p("二氧化碳", "CO2", "CO2", "O=C=O", false)] };
+    if (formula === "C2H4") return { feasible: true, reason: "乙烯高温裂解", products: [p("乙炔", "C2H2", "CH≡CH", "C#C", true), p("氢气", "H2", "H2", "[H][H]", false)] };
+    if (formula === "C2H2") return { feasible: true, reason: "乙炔完全裂解", products: [p("碳", "C", "C", "[C]", false), p("氢气", "H2", "H2", "[H][H]", false)] };
+    if (formula === "C6H6") return { feasible: true, reason: "苯高温裂解", products: [p("乙炔", "C2H2", "CH≡CH", "C#C", true), p("碳", "C", "C", "[C]", false)] };
+    if (formula === "C7H8") return { feasible: true, reason: "甲苯裂解", products: [p("苯", "C6H6", "C6H6", "c1ccccc1", true), p("甲烷", "CH4", "CH4", "C", true)] };
+    if (c >= 2) {
+      const n = Math.max(1, c - 1);
+      const alkaneMap = { 1: ["甲烷", "CH4", "CH4", "C"], 2: ["乙烷", "C2H6", "CH3CH3", "CC"], 3: ["丙烷", "C3H8", "CH3CH2CH3", "CCC"], 4: ["丁烷", "C4H10", "CH3CH2CH2CH3", "CCCC"], 5: ["戊烷", "C5H12", "CH3CH2CH2CH2CH3", "CCCCC"] };
+      const alk = alkaneMap[n] || [n + "碳烷", "C" + n + "H" + (2 * n + 2), "C" + n, "C".repeat(n)];
+      return { feasible: true, reason: "通用热裂解为较小有机物", products: [p(alk[0], alk[1], alk[2], alk[3], true), p("甲烷", "CH4", "CH4", "C", true), p("碳", "C", "C", "[C]", false)] };
+    }
+    return { feasible: true, reason: "单碳有机物高温裂解为无机物", products: [p("碳", "C", "C", "[C]", false), p("氢气", "H2", "H2", "[H][H]", false), p("一氧化碳", "CO", "CO", "[C-]#[O+]", false)] };
+  }
+
+  /* ================= AI 调用与缓存 ================= */
+  let aiDisabledUntil = 0;
+  function resetAiStatus() { aiDisabledUntil = 0; }
+  function isAiDisabled() { return Date.now() < aiDisabledUntil; }
+  const analysisCache = new Map(), reactionCache = new Map(), pyrolysisCache = new Map();
+
+  function parseAIJson(content) {
+    if (typeof content !== "string") throw new Error("智谱响应缺少文本内容");
+    const cleaned = content.replace(/^\uFEFF/, "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
+    try { return JSON.parse(cleaned); } catch (_) {
+      const start = cleaned.indexOf("{");
+      if (start < 0) throw new Error("AI 响应中没有 JSON 对象");
+      let depth = 0, quoted = false, escaped = false;
+      for (let i = start; i < cleaned.length; i++) {
+        const char = cleaned[i];
+        if (quoted) { if (escaped) escaped = false; else if (char === "\\") escaped = true; else if (char === '"') quoted = false; continue; }
+        if (char === '"') quoted = true;
+        else if (char === "{") depth++;
+        else if (char === "}" && --depth === 0) {
+          try { return JSON.parse(cleaned.slice(start, i + 1)); } catch (_) { throw new Error("AI 返回的 JSON 格式无效"); }
+        }
+      }
+      throw new Error("AI 返回的 JSON 不完整");
+    }
+  }
+  function unwrapAIObject(value) {
+    let result = value;
+    for (let i = 0; i < 2 && result && typeof result === "object" && !Array.isArray(result); i++) {
+      if (result.result && typeof result.result === "object") result = result.result;
+      else if (result.data && typeof result.data === "object" && !Array.isArray(result.data)) result = result.data;
+      else break;
+    }
+    return result;
+  }
+  const AI_SYSTEM_PROMPT = [
+    "你是有机化学结构、性质与反应分析引擎。",
+    "严格遵守用户给出的 task 和 JSON 契约；只输出一个可解析的 JSON 对象，不要 Markdown、代码围栏、前后说明或注释。",
+    "不得编造输入中不存在的原子、结构、性质证据或反应条件；化学式必须与对应结构一致，数值必须为 JSON 数字而非字符串。",
+    "有机物名称使用中文系统命名法的优先名称；英文名、俗名不得代替 systematicName。",
+    "无法确定的任务按契约返回 valid=false 或 feasible=false，并在 error/reason 中简要说明；禁止伪造成功结果。"
+  ].join("\n");
+
+  function getAITask(messages) {
+    for (const message of messages || []) {
+      if (message.role !== "user" || typeof message.content !== "string") continue;
+      try { const request = JSON.parse(message.content); if (typeof request.task === "string") return request.task; } catch (_) { }
+    }
+    return "unknown";
+  }
+
+  async function callAI(messages, options) {
+    const opts = options || {};
+    const task = getAITask(messages);
+
+    if (isAiDisabled()) {
+      const e = new Error("智谱 API 暂不可用，使用本地化学引擎");
+      e.isLocalFallback = true;
+      throw e;
+    }
+
+    let lastError;
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(function () { controller.abort(); }, 15000);
+
+      try {
+        const requestMessages = [{
+          role: "system",
+          content: AI_SYSTEM_PROMPT + (opts.responseInstructions ? "\n" + opts.responseInstructions : "")
+        }].concat(messages);
+
+        if (attempt > 0 && lastError && opts.validate) {
+          requestMessages.push({
+            role: "user",
+            content:
+              "上一次响应未通过程序校验（" + lastError.message +
+              "）。请按前面的 JSON 契约修正并重新返回完整对象。数值字段必须是有限 JSON 数字，必需字段不得省略。"
+          });
+        }
+
+        const requestBody = {
+          model: "glm-4-flash",
+          messages: requestMessages,
+          temperature: 0.2,
+          top_p: 0.8,
+          response_format: { type: "json_object" }
+        };
+
+        console.info("[ChemGame AI] 请求", {
+          task: task,
+          attempt: attempt + 1,
+          endpoint: "/api/chat",
+          model: requestBody.model
+        });
+
+        const response = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(requestBody),
+          signal: controller.signal
+        });
+
+        if (!response.ok) {
+          let detail = "";
+          try { detail = await response.text(); } catch (_) { }
+
+          if (response.status === 401 || response.status === 403 || response.status === 429) {
+            aiDisabledUntil = Date.now() + AI_BACKOFF_MS;
+            const e = new Error(
+              "智谱额度不足或 Key 无效（HTTP " + response.status + "），已切换本地化学引擎"
+            );
+            e.isLocalFallback = true;
+            throw e;
+          }
+
+          throw new Error(
+            "AI 接口返回 HTTP " + response.status +
+            (detail ? "：" + detail.slice(0, 200) : "")
+          );
+        }
+
+        const text = await response.text();
+        let body;
+        try {
+          body = JSON.parse(text);
+        } catch (_) {
+          throw new Error("AI 接口返回的不是 JSON（检查 _worker.js 是否生效）");
+        }
+
+        if (body && body.error) {
+          throw new Error("AI 接口错误：" + (body.error.message || body.error));
+        }
+
+        const content =
+          body &&
+          body.choices &&
+          body.choices[0] &&
+          body.choices[0].message &&
+          body.choices[0].message.content;
+
+        if (typeof content !== "string") {
+          throw new Error("智谱 API 响应缺少 JSON 内容");
+        }
+
+        const parsed = parseAIJson(content);
+        const normalized = opts.normalize ? opts.normalize(parsed) : parsed;
+
+        if (opts.validate && !opts.validate(normalized)) {
+          throw new Error("AI 返回数据不符合约定结构");
+        }
+
+        return normalized;
+      } catch (error) {
+        lastError = error.name === "AbortError"
+          ? new Error("智谱请求超时（15 秒）")
+          : (error instanceof Error ? error : new Error(String(error)));
+
+        if (lastError.isLocalFallback) throw lastError;
+
+        console.error("[ChemGame AI] 调用失败", {
+          task: task,
+          attempt: attempt + 1,
+          message: lastError.message
+        });
+
+        if (attempt === 0) continue;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    throw lastError;
+  }
+
+  function validProperties(p) {
+    return p && ["acidity", "basicity", "oxidizability", "reducibility", "stability", "flammability", "toxicity", "corrosiveness", "decompositionTemperature"].every(function (key) { return Number.isFinite(Number(p[key])); });
+  }
+  function normalizeInferredMolecule(value, expectedFormula) {
+    const raw = unwrapAIObject(value);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("性质分析响应必须是 JSON 对象");
+    if (raw.valid !== true) throw new Error(String(raw.error || raw.message || "AI 判定该分子无效"));
+    const systematicName = raw.systematicName || raw.systematic_name || raw.iupacName || raw.iupac_name;
+    const formula = raw.formula || raw.molecularFormula || raw.molecular_formula || expectedFormula;
+    const condensedFormula = raw.condensedFormula || raw.condensed_formula || raw.condensed;
+    const smiles = raw.smiles === undefined ? (raw.canonicalSmiles || raw.canonical_smiles || "") : raw.smiles;
+    if (typeof systematicName !== "string" || !systematicName.trim()) throw new Error("AI 响应缺少系统命名 systematicName");
+    if (!/[\u3400-\u9fff]/.test(systematicName)) throw new Error("有机物系统命名必须使用中文系统命名法");
+    if (formula !== expectedFormula) throw new Error("AI 返回的化学式与组装结构不一致（期望 " + expectedFormula + "，收到 " + formula + "）");
+    if (typeof condensedFormula !== "string" || !condensedFormula.trim()) throw new Error("AI 响应缺少结构简式 condensedFormula");
+    if (typeof smiles !== "string" || !smiles.trim()) throw new Error("AI 响应中的 smiles 必须是非空字符串");
+    const reportedMass = raw.molarMass === undefined ? raw.molecularWeight : raw.molarMass;
+    if (reportedMass !== undefined && (!Number.isFinite(Number(reportedMass)) || Math.abs(Number(reportedMass) - calcMolarMass(expectedFormula)) > 0.5)) throw new Error("AI 返回的摩尔质量与化学式不符");
+    const rawGroups = raw.functionalGroups || raw.functional_groups || raw.groups || [];
+    if (!Array.isArray(rawGroups) || rawGroups.some(function (group) { return typeof group !== "string"; }) || (raw.functionalGroups === undefined && raw.functional_groups === undefined && raw.groups === undefined)) throw new Error("AI 响应中的 functionalGroups 必须是字符串数组");
+    const properties = raw.properties || raw.moleculeProperties || raw.molecule_properties;
+    if (!properties || typeof properties !== "object" || Array.isArray(properties)) throw new Error("AI 响应缺少 properties 属性对象");
+    const aliases = {
+      acidity: ["acidity", "acidic", "acidityLevel"], basicity: ["basicity", "basic", "basicityLevel"],
+      oxidizability: ["oxidizability", "oxidisability", "oxidation"], reducibility: ["reducibility", "reductivity", "reducibilityLevel"],
+      stability: ["stability", "stabilityLevel"], flammability: ["flammability", "flammable"],
+      toxicity: ["toxicity", "toxic"], corrosiveness: ["corrosiveness", "corrosivity"],
+      decompositionTemperature: ["decompositionTemperature", "decomposition_temperature", "decompositionTemp"]
+    };
+    const normalizedProperties = {}, missing = [];
+    Object.keys(aliases).forEach(function (key) {
+      const alias = aliases[key].find(function (name) { return properties[name] !== undefined && properties[name] !== null && properties[name] !== ""; });
+      const number = alias ? Number(properties[alias]) : NaN;
+      if (!Number.isFinite(number)) { missing.push(key); return; }
+      if (key === "decompositionTemperature") normalizedProperties[key] = Math.max(50, number);
+      else normalizedProperties[key] = Math.max(0, Math.min(10, number));
+    });
+    if (missing.length) throw new Error("properties 缺少有效数值：" + missing.join("、"));
+    const propertyKeys = ["acidity", "basicity", "oxidizability", "reducibility", "stability", "flammability", "toxicity", "corrosiveness"];
+    const placeholder = normalizedProperties.decompositionTemperature === 50 && propertyKeys.every(function (key) { return normalizedProperties[key] === 0; });
+    if (placeholder) normalizedProperties._placeholder = true;
+    normalizedProperties.notes = typeof properties.notes === "string" ? properties.notes : (typeof raw.notes === "string" ? raw.notes : "");
+    const isOrganic = typeof raw.isOrganic === "boolean" ? raw.isOrganic : raw.is_organic;
+    if (typeof isOrganic !== "boolean") throw new Error("AI 响应缺少布尔值 isOrganic");
+    return {
+      valid: true, systematicName: systematicName.trim(), formula: expectedFormula, smiles: smiles.trim(),
+      condensedFormula: condensedFormula.trim(), skeletalSvg: typeof raw.skeletalSvg === "string" ? raw.skeletalSvg : (typeof raw.skeletal_svg === "string" ? raw.skeletal_svg : ""),
+      isOrganic: isOrganic, functionalGroups: rawGroups, properties: normalizedProperties, error: typeof raw.error === "string" ? raw.error : ""
+    };
+  }
+
+  async function inferMolecule(molecule, fragments) {
+    const initialFragments = (fragments || molecule.fragments || []).slice();
+    const graph = molecule.graph && Array.isArray(molecule.graph.nodes) && Array.isArray(molecule.graph.edges) ? molecule.graph : { nodes: [], edges: [] };
+    if (graph.nodes.length) {
+      const graphValidation = validateGraph(graph); if (!graphValidation.valid) throw new Error(graphValidation.error);
+      const graphFormula = graphToFormula(graph); if (graphFormula !== molecule.formula) throw new Error("本地图结构化学式不一致：" + graphFormula + " ≠ " + molecule.formula);
+    }
+    initialFragments.forEach(function (id) { if (getGroupTemplate(id) && !isGroupOwned(id)) throw new Error("尚未拥有官能团积木：" + id + "，请先前往商店购买"); });
+    const smiles = String(molecule.smiles || (graph.nodes.length ? graphToSmiles(graph) : "") || "");
+    const localGroups = matchLocalGroups(Object.assign({}, molecule, { smiles: smiles }), initialFragments);
+    const matchedGroupIds = getFunctionalGroups().filter(function (group) { return localGroups.indexOf(group.category) >= 0 || localGroups.indexOf(group.name) >= 0; }).map(function (group) { return group.id; });
+    const resolvedFragmentIds = Array.from(new Set(initialFragments.concat(matchedGroupIds)));
+    molecule.fragments = resolvedFragmentIds;
+    const ids = resolvedFragmentIds.slice().sort().join(",");
+    const cacheKey = molecule.formula + "|" + ids + "|" + smiles + "|" + JSON.stringify(graph);
+    if (analysisCache.has(cacheKey)) return Object.assign({}, molecule, deepClone(analysisCache.get(cacheKey)));
+    try {
+      const availableFragments = getFragments();
+      const fragmentData = resolvedFragmentIds.map(function (id) {
+        const f = availableFragments.find(function (item) { return item.id === id; });
+        const tpl = getGroupTemplate(id);
+        if (f) return { id: f.id, name: f.name, formulaContribution: f.formulaContribution, category: f.category };
+        if (tpl) return { id: tpl.id, name: tpl.name, formulaContribution: tpl.formulaContribution, category: tpl.category };
+        return { id: id, name: id, formulaContribution: "", category: "" };
+      });
+      const result = await callAI([{ role: "user", content: JSON.stringify({ task: "infer_molecule", fragments: fragmentData, formula: molecule.formula, molarMass: calcMolarMass(molecule.formula), smiles: smiles, graph: graph }) }], {
+        responseInstructions: [
+          "任务 infer_molecule：必须以输入 graph 的节点、连接关系和键级为结构依据；同时参考 smiles 区分同分异构体。",
+          "中心 N 连 3 个 -C≡N 时不得命名为三氰基甲烷（那是中心 C 连 3 个 -CN 的 C4HN3）；C3N4 应命名为三氰基胺。",
+          "根据结构识别同分异构体并给出唯一中文系统命名法名称。",
+          "不要改变输入化学式；systematicName 必须是中文系统命名法优先名称。",
+          "functionalGroups 是中文官能团名称数组；smiles 和 condensedFormula 描述同一结构且必须非空。",
+          "properties 包含 acidity、basicity、oxidizability、reducibility、stability、flammability、toxicity、corrosiveness、decompositionTemperature、notes。",
+          "前八项为 0-10 的 JSON 数字；decompositionTemperature 为摄氏度 JSON 数字且不低于 50。",
+          "禁止返回全 0 且 decompositionTemperature=50 的占位值；若不确定，请按典型有机物给出合理估算值。",
+          'JSON 形状：{"valid":true,"systematicName":"中文系统命名","formula":"与输入相同","smiles":"规范SMILES","condensedFormula":"结构简式","skeletalSvg":"","isOrganic":true,"functionalGroups":[],"properties":{"acidity":2,"basicity":0,"oxidizability":1,"reducibility":1,"stability":6,"flammability":4,"toxicity":1,"corrosiveness":1,"decompositionTemperature":350,"notes":""},"error":""}'
+        ].join("\n"),
+        normalize: function (response) {
+          const normalized = normalizeInferredMolecule(response, molecule.formula);
+          const knownName = knownIsomerName(molecule);
+          if (knownName && normalized.systematicName !== knownName) throw new Error("结构拓扑对应的中文系统命名为“" + knownName + "”，AI 返回“" + normalized.systematicName + "”");
+          if (molecule.formula === "C3N4" && normalized.systematicName.indexOf("三氰基甲烷") >= 0) throw new Error("C3N4 不符合三氰基甲烷拓扑");
+          return normalized;
+        },
+        validate: function (r) {
+          return r && r.valid === true && typeof r.systematicName === "string" && typeof r.condensedFormula === "string" &&
+            typeof r.smiles === "string" && Array.isArray(r.functionalGroups) && typeof r.isOrganic === "boolean" && validProperties(r.properties);
+        }
+      });
+      let finalProps = Object.assign({}, DEFAULT_PROPERTIES, result.properties);
+      if (result.properties && result.properties._placeholder) {
+        const groupsForProps = localGroups.length ? localGroups : result.functionalGroups;
+        finalProps = computeLocalProperties(molecule, groupsForProps, molecule.formula, smiles);
+        finalProps.notes = (finalProps.notes || "") + "（AI占位性质已由本地引擎修正）";
+      }
+      const chosenName = knownIsomerName(molecule) || result.systematicName;
+      const inferred = {
+        systematicName: chosenName, formula: molecule.formula, molarMass: calcMolarMass(molecule.formula),
+        smiles: result.smiles || smiles, condensedFormula: result.condensedFormula || localCondensedFrom(molecule, graph, localGroups, molecule.formula),
+        skeletalSvg: sanitizeSkeletalSvg(result.skeletalSvg || "") || renderSmilesToSkeletalSvg(result.smiles || smiles),
+        displayModeFallback: "condensed", isOrganic: result.isOrganic, graph: deepClone(graph),
+        buildMethod: molecule.buildMethod || "assemble",
+        functionalGroups: localGroups.length ? localGroups : result.functionalGroups, properties: finalProps
+      };
+      if (!inferred.skeletalSvg) inferred.skeletalSvg = renderSmilesToSkeletalSvg(inferred.smiles);
+      analysisCache.set(cacheKey, deepClone(inferred));
+      return Object.assign({}, molecule, inferred);
+    } catch (err) {
+      const local = localInferMolecule(molecule, resolvedFragmentIds);
+      local.properties.notes = (local.properties.notes || "") + "（AI不可用/失败，已由本地化学引擎完成）";
+      analysisCache.set(cacheKey, deepClone(local));
+      return Object.assign({}, molecule, local);
+    }
+  }
+
+  async function judgeReaction(target, projectile, temperature, context) {
+    const conditions = context && typeof context === "object" ? context : {};
+    const key = [target.formula, projectile.type || "", projectile.formula || "", Math.round(Number(temperature) || 25), JSON.stringify(conditions)].join("|");
+    if (reactionCache.has(key)) return deepClone(reactionCache.get(key));
+    const localPreview = localJudgeReaction(target, projectile, temperature, conditions);
+    try {
+      const result = await callAI([{
+        role: "user", content: JSON.stringify({
+          task: "reaction_feasibility", temperature: temperature,
+          projectile: { name: projectile.name, formula: projectile.formula, type: projectile.type },
+          target: { systematicName: target.systematicName, formula: target.formula, smiles: target.smiles || "", condensedFormula: target.condensedFormula || "", functionalGroups: target.functionalGroups || [], properties: target.properties || {} },
+          conditions: conditions
+        })
+      }], {
+        responseInstructions: [
+          "任务 reaction_feasibility：这是有机化学格斗游戏的反应判定。根据当前温度 temperature、弹丸 projectile、目标分子 target 及 conditions 判断反应是否可行，并给出主要产物。",
+          "【判定优先级】",
+          "1. 强活泼试剂优先：projectile 为氟气 F2 时，与烷烃、烯烃、醇、醛、羧酸等绝大多数有机物在室温甚至低温下即可剧烈反应，必须判 feasible=true，不得因“乙烷/甲烷稳定”判不可行。",
+          "2. 自由基弹丸 type=radical：与烷烃、烯烃、芳环等通常发生夺氢或加成，必须判 feasible=true；产物包含有机主产物和 isRadical=true 的自由基产物。",
+          "3. 活泼气体 type=active_gas：Cl2 在室温光照或加热下与烷烃/烯烃/芳烃反应；F2、O3 反应性更强；O2 在温度≥300°C 或目标易燃性高时燃烧/氧化；NH3 与羧酸成酰胺；SO2 仅特定条件可行。",
+          "4. 强酸 type=acid：与氨基成盐、与烯烃/炔烃加成、与醇取代可行；与饱和烷烃、羧酸、苯通常不可行。",
+          "5. 强碱 type=base：与羧基/酚羟基中和、酯/酰胺/卤代烃水解可行；与饱和烷烃通常不可行。",
+          "6. 氧化剂 type=oxidizer：醛→羧酸、伯醇→羧酸、仲醇→酮、烯烃/炔烃氧化可行；饱和烷烃仅在高温（≥300°C）、点燃，或使用 F2/O3 等极强氧化剂时可行，生成 CO2+H2O 等无机物或部分氧化产物。",
+          "7. 还原剂 type=reducer：醛/酮/羧酸/酯→醇、烯烃/炔烃加氢、硝基→氨基可行；饱和烷烃通常不可行。",
+          "8. 催化剂 type=catalyst 单独不构成反应；中性水 type=neutral：酯/酰胺水解可行，烷烃不可行。",
+          "【自洽性硬约束】",
+          "- reason 与 feasible 必须一致。",
+          "- 如果 reason 中出现“剧烈反应、极易反应、强烈反应、可以反应、发生反应”等肯定词，feasible 必须为 true。",
+          "- 禁止出现“氟气很活泼但乙烷稳定所以不反应”这种自相矛盾推理。",
+          "- 若判不可行，reason 只能说明明确缺少什么条件或该试剂对该官能团确实无反应，并且 products=[]。",
+          "【产物规则】",
+          "- feasible=true 时 products 必须非空；列出主要稳定产物和必要副产物，尽量原子守恒。",
+          "- 每个产物必须包含 systematicName、formula、smiles、condensedFormula、skeletalSvg、isOrganic、isRadical。",
+          "- 有机物 systematicName 必须用中文系统命名法优先名称；condensedFormula 必须非空。",
+          "- 自由基产物必须 isRadical=true；无机产物如 CO2、H2O、HF、HCl、NaCl 等 isOrganic=false。",
+          "只返回严格 JSON，不要 Markdown、代码块或解释。",
+          '{"feasible":false,"reason":"","products":[]}',
+          '可行示例：{"feasible":true,"reason":"氟气与乙烷剧烈取代","products":[{"systematicName":"氟乙烷","formula":"C2H5F","smiles":"CCF","condensedFormula":"CH3CH2F","skeletalSvg":"","isOrganic":true,"isRadical":false},{"systematicName":"氟化氢","formula":"HF","smiles":"F","condensedFormula":"HF","skeletalSvg":"","isOrganic":false,"isRadical":false}]}'
+        ].join("\n"),
+        normalize: function (response) {
+          const raw = unwrapAIObject(response);
+          if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("反应判定响应必须是 JSON 对象");
+          if (typeof raw.feasible !== "boolean") throw new Error("反应判定响应缺少布尔值 feasible");
+          if (!Array.isArray(raw.products)) throw new Error("反应判定响应缺少 products 数组");
+          return {
+            feasible: raw.feasible, reason: typeof raw.reason === "string" ? raw.reason : "",
+            products: raw.products.map(function (product, index) {
+              if (!product || typeof product !== "object" || Array.isArray(product)) throw new Error("反应产物第 " + (index + 1) + " 项必须是对象");
+              const formula = product.formula || "", mass = calcMolarMass(formula);
+              return Object.assign({}, product, {
+                systematicName: product.systematicName || product.iupacName || "", formula: formula, molarMass: mass,
+                smiles: product.smiles || product.canonicalSmiles || "", condensedFormula: product.condensedFormula || product.condensed_formula || formula,
+                skeletalSvg: product.skeletalSvg || product.skeletal_svg || "",
+                isOrganic: typeof product.isOrganic === "boolean" ? product.isOrganic : isOrganicFormula(formula),
+                isRadical: typeof product.isRadical === "boolean" ? product.isRadical : !!product.is_radical
+              });
+            })
+          };
+        },
+        validate: function (r) {
+          return r && typeof r.feasible === "boolean" && Array.isArray(r.products) &&
+            (!r.feasible ? r.products.length === 0 : r.products.every(function (p) {
+              return typeof p.systematicName === "string" && p.systematicName.length > 0 &&
+                typeof p.formula === "string" && calcMolarMass(p.formula) !== null &&
+                typeof p.smiles === "string" && typeof p.condensedFormula === "string" &&
+                typeof p.skeletalSvg === "string" && typeof p.isOrganic === "boolean" &&
+                typeof p.isRadical === "boolean" && (p.isRadical || p.condensedFormula.length > 0) &&
+                (!p.isOrganic || /[\u3400-\u9fff]/.test(p.systematicName));
+            }));
+        }
+      });
+      if (!result.feasible && localPreview && localPreview.feasible) {
+        localPreview.reason = (localPreview.reason || "本地规则判定可行") + "（AI 判不可行，已按本地规则覆盖）";
+        reactionCache.set(key, localPreview); return deepClone(localPreview);
+      }
+      reactionCache.set(key, result); return result;
+    } catch (err) {
+      reactionCache.set(key, localPreview); return deepClone(localPreview);
+    }
+  }
+
+  async function judgePyrolysis(molecule, temperature, context) {
+    const conditions = context && typeof context === "object" ? context : {};
+    const decomp = Number(molecule && molecule.properties && molecule.properties.decompositionTemperature || 400);
+    const temp = Number(temperature) || 25;
+    const key = [molecule.formula || "", molecule.smiles || "", Math.round(temp), JSON.stringify(conditions)].join("|");
+    if (pyrolysisCache.has(key)) return deepClone(pyrolysisCache.get(key));
+    if (temp < decomp) return { feasible: false, reason: "未达到分解温度", products: [] };
+    const local = localJudgePyrolysis(molecule, temp, conditions);
+    try {
+      const result = await callAI([{
+        role: "user", content: JSON.stringify({
+          task: "pyrolysis", temperature: temp, threshold: decomp,
+          molecule: { systematicName: molecule.systematicName, formula: molecule.formula, smiles: molecule.smiles || "", condensedFormula: molecule.condensedFormula || "", functionalGroups: molecule.functionalGroups || [], properties: molecule.properties || {} },
+          conditions: conditions
+        })
+      }], {
+        responseInstructions: [
+          "任务 pyrolysis：输入分子温度已超过分解温度，必须判断其热裂解产物。",
+          "必须基于元素守恒给出主要裂解产物；不要把完整原分子当作唯一产物。",
+          "每个产物必须包含 systematicName、formula、smiles、condensedFormula、skeletalSvg、isOrganic、isRadical。",
+          "有机物使用中文系统命名法优先名称；condensedFormula 必须非空；自由基 isRadical=true。",
+          "至少给出一个产物；若只能无机化，也要返回无机产物并令 isOrganic=false。",
+          "只返回 JSON：",
+          '{"feasible":true,"reason":"热裂解","products":[{"systematicName":"乙烯","formula":"C2H4","smiles":"C=C","condensedFormula":"CH2=CH2","skeletalSvg":"","isOrganic":true,"isRadical":false}]}'
+        ].join("\n"),
+        normalize: function (response) {
+          const raw = unwrapAIObject(response);
+          if (!raw || typeof raw !== "object" || typeof raw.feasible !== "boolean" || !Array.isArray(raw.products)) throw new Error("热裂解响应结构无效");
+          return {
+            feasible: raw.feasible, reason: typeof raw.reason === "string" ? raw.reason : "",
+            products: raw.products.map(function (product) {
+              const formula = product.formula || "";
+              return Object.assign({}, product, {
+                systematicName: product.systematicName || product.iupacName || "", formula: formula, molarMass: calcMolarMass(formula),
+                smiles: product.smiles || product.canonicalSmiles || "", condensedFormula: product.condensedFormula || product.condensed_formula || formula,
+                skeletalSvg: product.skeletalSvg || product.skeletal_svg || "",
+                isOrganic: typeof product.isOrganic === "boolean" ? product.isOrganic : isOrganicFormula(formula),
+                isRadical: typeof product.isRadical === "boolean" ? product.isRadical : !!product.is_radical
+              });
+            })
+          };
+        },
+        validate: function (response) {
+          return response && typeof response.feasible === "boolean" && Array.isArray(response.products) &&
+            (!response.feasible ? response.products.length === 0 : response.products.every(function (product) {
+              return typeof product.systematicName === "string" && !!product.systematicName &&
+                typeof product.formula === "string" && calcMolarMass(product.formula) !== null &&
+                typeof product.smiles === "string" && typeof product.condensedFormula === "string" &&
+                typeof product.skeletalSvg === "string" && typeof product.isOrganic === "boolean" &&
+                typeof product.isRadical === "boolean" && (!product.isOrganic || /[\u3400-\u9fff]/.test(product.systematicName));
+            }));
+        }
+      });
+      if (!result.feasible || !result.products || !result.products.length) {
+        local.reason = (local.reason || "") + "（AI判不可行，已按分解温度规则强制裂解）";
+        pyrolysisCache.set(key, local); return deepClone(local);
+      }
+      pyrolysisCache.set(key, result); return result;
+    } catch (err) {
+      pyrolysisCache.set(key, local); return deepClone(local);
+    }
+  }
+
+  function applyRadicalEffect(effectId, context) {
+    const effect = RADICAL_EFFECTS.find(function (item) { return item.id === effectId; });
+    if (!effect) return false;
+    effect.apply(context || {}); return true;
+  }
+
+  function makeStageMolecule(name, formula, smiles, condensed, groups, props) {
+    return {
+      id: "enemy-" + formula, systematicName: name, formula: formula, molarMass: calcMolarMass(formula),
+      smiles: smiles, condensedFormula: condensed, skeletalSvg: renderSmilesToSkeletalSvg(smiles),
+      displayModeFallback: "condensed", graph: { nodes: [], edges: [] }, buildMethod: "initial",
+      isOrganic: true, fragments: [], functionalGroups: groups,
+      properties: Object.assign({}, DEFAULT_PROPERTIES, props || {}), favorite: false, createdAt: 0, sourceStage: 0
+    };
+  }
+
+  const STAGES = [
+    { stageId: 1, name: "初识烷烃", enemyMolecule: makeStageMolecule("乙烷", "C2H6", "CC", "CH3CH3", ["烷烃"], { stability: 8, flammability: 7, decompositionTemperature: 400 }), enemyAmmoSlots: ["hcl", "gas-cl2", "methyl-radical"], enemyToolSlots: ["alcohol_lamp", "heat_pack", null, null], difficulty: { aimError: 0.2, reactionDelay: 1400, cooldownMultiplier: 1.2, slotWeights: ["acid", "active_gas", "radical"] }, reward: 120, unlockRequirement: 0 },
+    { stageId: 2, name: "含氧挑战", enemyMolecule: makeStageMolecule("乙醇", "C2H6O", "CCO", "CH3CH2OH", ["羟基", "醇"], { stability: 6, flammability: 8, decompositionTemperature: 340 }), enemyAmmoSlots: ["naoh", "kmno4", "hydroxyl-radical"], enemyToolSlots: ["alcohol_lamp", "bunsen_burner", null, null], difficulty: { aimError: 0.16, reactionDelay: 1200, cooldownMultiplier: 1, slotWeights: ["base", "oxidizer", "radical"] }, reward: 160, unlockRequirement: 1 },
+    { stageId: 3, name: "不饱和键", enemyMolecule: makeStageMolecule("乙烯", "C2H4", "C=C", "CH2=CH2", ["烯烃"], { stability: 5, flammability: 9, decompositionTemperature: 380 }), enemyAmmoSlots: ["h2so4", "h2", "chlorine-radical"], enemyToolSlots: ["heat_pack", "ice_bath", null, null], difficulty: { aimError: 0.13, reactionDelay: 1000, cooldownMultiplier: 0.95, slotWeights: ["acid", "reducer", "radical"] }, reward: 190, unlockRequirement: 2 },
+    { stageId: 4, name: "羰基反应", enemyMolecule: makeStageMolecule("乙醛", "C2H4O", "CC=O", "CH3CHO", ["醛基"], { stability: 5, oxidizability: 5, flammability: 7, decompositionTemperature: 270 }), enemyAmmoSlots: ["hno3", "zn", "amino-radical"], enemyToolSlots: ["bunsen_burner", "ice_bath", null, null], difficulty: { aimError: 0.11, reactionDelay: 850, cooldownMultiplier: 0.9, slotWeights: ["acid", "reducer", "radical"] }, reward: 220, unlockRequirement: 3 },
+    { stageId: 5, name: "羧基试炼", enemyMolecule: makeStageMolecule("丙酸", "C3H6O2", "CCC(=O)O", "CH3CH2COOH", ["羧基"], { stability: 7, acidity: 4, decompositionTemperature: 350 }), enemyAmmoSlots: ["koh", "k2cr2o7", "peroxy-radical"], enemyToolSlots: ["heating_mantle", "ice_bath", null, null], difficulty: { aimError: 0.09, reactionDelay: 700, cooldownMultiplier: 0.85, slotWeights: ["base", "oxidizer", "radical"] }, reward: 260, unlockRequirement: 4 },
+    { stageId: 6, name: "Boss：芳香环", enemyMolecule: makeStageMolecule("苯", "C6H6", "c1ccccc1", "C6H6", ["芳香环"], { stability: 9, flammability: 7, decompositionTemperature: 650 }), enemyAmmoSlots: ["h2so4", "gas-cl2", "phenyl-radical"], enemyToolSlots: ["bunsen_burner", "heating_mantle", null, null], difficulty: { aimError: 0.06, reactionDelay: 600, cooldownMultiplier: 0.78, slotWeights: ["acid", "active_gas", "radical"] }, reward: 500, unlockRequirement: 5, boss: true }
+  ];
+
+  /* ================= 随机挑战生成 ================= */
+  function randomInt(min, max) { return Math.floor(Math.random() * (max - min + 1)) + min; }
+  function pick(arr) { return arr[randomInt(0, arr.length - 1)]; }
+  function pickMany(arr, count) {
+    const copy = arr.slice(), out = [];
+    while (copy.length && out.length < count) out.push(copy.splice(randomInt(0, copy.length - 1), 1)[0]);
+    return out;
+  }
+  function addCounts(target, src) { Object.keys(src || {}).forEach(function (k) { target[k] = (target[k] || 0) + src[k]; }); }
+
+  const RANDOM_SUBSTITUENTS = [
+    { id: "hydroxyl", prefix: "羟基", short: "OH", smiles: "O", formula: { O: 1, H: 1 }, group: "羟基", priority: 5, weight: 10 },
+    { id: "carboxyl", prefix: "羧基", short: "COOH", smiles: "C(=O)O", formula: { C: 1, O: 2, H: 1 }, group: "羧基", priority: 1, weight: 9 },
+    { id: "sulfonic", prefix: "磺酸基", short: "SO3H", smiles: "S(=O)(=O)O", formula: { S: 1, O: 3, H: 1 }, group: "磺酸基", priority: 2, weight: 5 },
+    { id: "cyano", prefix: "氰基", short: "CN", smiles: "C#N", formula: { C: 1, N: 1 }, group: "氰基", priority: 3, weight: 6 },
+    { id: "aldehyde", prefix: "醛基", short: "CHO", smiles: "C=O", formula: { C: 1, O: 1, H: 1 }, group: "醛基", priority: 4, weight: 7 },
+    { id: "amino", prefix: "氨基", short: "NH2", smiles: "N", formula: { N: 1, H: 2 }, group: "氨基", priority: 6, weight: 9 },
+    { id: "nitro", prefix: "硝基", short: "NO2", smiles: "[N+](=O)[O-]", formula: { N: 1, O: 2 }, group: "硝基", priority: 7, weight: 9 },
+    { id: "chloro", prefix: "氯", short: "Cl", smiles: "Cl", formula: { Cl: 1 }, group: "卤代", priority: 8, weight: 8 },
+    { id: "bromo", prefix: "溴", short: "Br", smiles: "Br", formula: { Br: 1 }, group: "卤代", priority: 8, weight: 7 },
+    { id: "fluoro", prefix: "氟", short: "F", smiles: "F", formula: { F: 1 }, group: "卤代", priority: 8, weight: 6 },
+    { id: "methyl", prefix: "甲基", short: "CH3", smiles: "C", formula: { C: 1, H: 3 }, group: "烷烃", priority: 9, weight: 8 },
+    { id: "ethyl", prefix: "乙基", short: "C2H5", smiles: "CC", formula: { C: 2, H: 5 }, group: "烷烃", priority: 9, weight: 7 },
+    { id: "methoxy", prefix: "甲氧基", short: "OCH3", smiles: "OC", formula: { C: 1, O: 1, H: 3 }, group: "醚键", priority: 7, weight: 7 },
+    { id: "esterMethyl", prefix: "甲酯基", short: "COOCH3", smiles: "C(=O)OC", formula: { C: 2, O: 2, H: 3 }, group: "酯基", priority: 3, weight: 7 },
+    { id: "amide", prefix: "酰胺基", short: "CONH2", smiles: "C(=O)N", formula: { C: 1, O: 1, N: 1, H: 2 }, group: "酰胺基", priority: 3, weight: 6 }
+  ];
+
+  function randomPickSubstituents(count) {
+    const pool = [];
+    RANDOM_SUBSTITUENTS.forEach(function (s) { for (let i = 0; i < s.weight; i++) pool.push(s); });
+    const picked = [], usedIds = {};
+    while (picked.length < count && pool.length) {
+      const item = pick(pool);
+      usedIds[item.id] = (usedIds[item.id] || 0) + 1;
+      if (usedIds[item.id] > 2) continue;
+      picked.push(item);
+    }
+    return picked;
+  }
+  function buildChineseSubstituentPrefix(picked) {
+    const counts = {}, order = [];
+    picked.forEach(function (s) { if (!counts[s.prefix]) { counts[s.prefix] = 0; order.push(s); } counts[s.prefix]++; });
+    const multi = { 1: "", 2: "二", 3: "三", 4: "四" };
+    return order.map(function (s) { return (multi[counts[s.prefix]] || "") + s.prefix; }).join("");
+  }
+
+  function generateRandomAromaticMolecule() {
+    const subs = randomPickSubstituents(randomInt(2, 5));
+    const counts = { C: 6, H: 6 }; counts.H -= subs.length;
+    subs.forEach(function (s) { addCounts(counts, s.formula); });
+    const formula = orderFormula(counts), mass = calcMolarMass(formula);
+    if (mass === null || mass > 1000) return null;
+    const sorted = subs.slice().sort(function (a, b) { return a.priority - b.priority; });
+    const primary = sorted[0], others = sorted.slice(1);
+    const parentMap = { carboxyl: "苯甲酸", sulfonic: "苯磺酸", cyano: "苯甲腈", aldehyde: "苯甲醛", hydroxyl: "苯酚", amino: "苯胺", nitro: "硝基苯", chloro: "氯苯", bromo: "溴苯", fluoro: "氟苯", methyl: "甲苯", ethyl: "乙苯", methoxy: "苯甲醚", esterMethyl: "苯甲酸甲酯", amide: "苯甲酰胺" };
+    const parentName = parentMap[primary.id] || "苯";
+    const prefix = buildChineseSubstituentPrefix(others);
+    const systematicName = prefix ? (prefix + parentName) : parentName;
+    const groupsSet = new Set(["苯环"]); subs.forEach(function (s) { groupsSet.add(s.group); });
+    const condensedParts = ["C6H" + Math.max(1, 6 - subs.length)];
+    subs.forEach(function (s) { condensedParts.push("(" + s.short + ")"); });
+    const smiles = "c1ccccc1" + subs.map(function (s) { return "(" + s.smiles + ")"; }).join("");
+    return { formula: formula, molarMass: mass, systematicName: systematicName, condensedFormula: condensedParts.join(""), smiles: smiles, functionalGroups: Array.from(groupsSet), subs: subs, isAromatic: true };
+  }
+
+  function generateRandomChainMolecule() {
+    const len = randomInt(4, 7), subs = randomPickSubstituents(randomInt(2, 4));
+    const counts = { C: len, H: 2 * len + 2 }; counts.H -= subs.length;
+    subs.forEach(function (s) { addCounts(counts, s.formula); });
+    const formula = orderFormula(counts), mass = calcMolarMass(formula);
+    if (mass === null || mass > 1000) return null;
+    const sorted = subs.slice().sort(function (a, b) { return a.priority - b.priority; });
+    const primary = sorted[0], others = sorted.slice(1);
+    const parentMap = { carboxyl: "戊酸", sulfonic: "戊磺酸", cyano: "戊腈", aldehyde: "戊醛", hydroxyl: "戊醇", amino: "戊胺", nitro: "硝基戊烷", chloro: "氯戊烷", bromo: "溴戊烷", fluoro: "氟戊烷", methyl: "戊烷", ethyl: "庚烷", methoxy: "甲氧基戊烷", esterMethyl: "戊酸甲酯", amide: "戊酰胺" };
+    const parentName = parentMap[primary.id] || "戊烷";
+    const prefix = buildChineseSubstituentPrefix(others);
+    const systematicName = prefix ? (prefix + parentName) : parentName;
+    const groupsSet = new Set(); subs.forEach(function (s) { groupsSet.add(s.group); });
+    if (!groupsSet.size) groupsSet.add("烷烃");
+    const condensedFormula = "CH3" + "CH2".repeat(Math.max(0, len - 2)) + "CH3";
+    const smiles = "C".repeat(len) + subs.map(function (s) { return "(" + s.smiles + ")"; }).join("");
+    return { formula: formula, molarMass: mass, systematicName: systematicName, condensedFormula: condensedFormula, smiles: smiles, functionalGroups: Array.from(groupsSet), subs: subs, isAromatic: false };
+  }
+
+  function generateRandomEsterAmideMolecule() {
+    const mode = pick(["ester", "amide", "ether"]);
+    const arSubs = randomPickSubstituents(randomInt(1, 2)).filter(function (s) { return s.id !== "carboxyl" && s.id !== "amide" && s.id !== "esterMethyl"; });
+    const chainLen = randomInt(1, 4);
+    const counts = { C: 6 + chainLen + 1, H: 6 - arSubs.length + 2 * chainLen + 1, O: 2, N: 0 };
+    if (mode === "amide") { counts.N += 1; counts.H += 1; }
+    if (mode === "ether") { counts.O = 1; counts.H += 1; }
+    arSubs.forEach(function (s) { addCounts(counts, s.formula); });
+    const formula = orderFormula(counts), mass = calcMolarMass(formula);
+    if (mass === null || mass > 1000) return null;
+    const chainNames = { 1: "甲", 2: "乙", 3: "丙", 4: "丁" };
+    const chainName = chainNames[chainLen] || (chainLen + "碳烷");
+    let parentName;
+    if (mode === "ester") parentName = "苯甲酸" + chainName + "酯";
+    else if (mode === "amide") parentName = "N-" + chainName + "基苯甲酰胺";
+    else parentName = "苯氧基" + chainName + "烷";
+    const prefix = buildChineseSubstituentPrefix(arSubs);
+    const systematicName = prefix ? (prefix + parentName) : parentName;
+    const groupsSet = new Set(["苯环"]);
+    groupsSet.add(mode === "ester" ? "酯基" : (mode === "amide" ? "酰胺基" : "醚键"));
+    arSubs.forEach(function (s) { groupsSet.add(s.group); });
+    const condensedFormula = mode === "ester" ? ("C6H" + (5 - arSubs.length) + "COOC" + (chainLen > 1 ? ("H" + (2 * chainLen + 1)) : "H3"))
+      : mode === "amide" ? ("C6H" + (5 - arSubs.length) + "CONHC" + (chainLen > 1 ? ("H" + (2 * chainLen + 1)) : "H3"))
+        : ("C6H" + (5 - arSubs.length) + "OC" + (chainLen > 1 ? ("H" + (2 * chainLen + 1)) : "H3"));
+    const smiles = mode === "ester" ? ("c1ccccc1C(=O)OC".repeat(1) + "C".repeat(Math.max(0, chainLen - 1)))
+      : mode === "amide" ? ("c1ccccc1C(=O)NC".repeat(1) + "C".repeat(Math.max(0, chainLen - 1)))
+        : ("c1ccccc1OC".repeat(1) + "C".repeat(Math.max(0, chainLen - 1)));
+    return { formula: formula, molarMass: mass, systematicName: systematicName, condensedFormula: condensedFormula, smiles: smiles, functionalGroups: Array.from(groupsSet), subs: arSubs, isAromatic: true };
+  }
+
+  function generateRandomMolecule() {
+    const builders = [generateRandomAromaticMolecule, generateRandomAromaticMolecule, generateRandomChainMolecule, generateRandomEsterAmideMolecule];
+    let candidate = null;
+    for (let attempt = 0; attempt < 10 && !candidate; attempt++) {
+      candidate = pick(builders)();
+      if (candidate && candidate.molarMass > 500) candidate = null;
+    }
+    if (!candidate) candidate = generateRandomAromaticMolecule();
+    if (!candidate) return makeStageMolecule("乙烷", "C2H6", "CC", "CH3CH3", ["烷烃"], { decompositionTemperature: 400 });
+    const props = computeLocalProperties(candidate, candidate.functionalGroups, candidate.formula, candidate.smiles);
+    props.stability = Math.max(2, Math.min(9, props.stability + randomInt(-1, 1)));
+    props.decompositionTemperature = Math.max(220, Math.min(650, props.decompositionTemperature + randomInt(-30, 30)));
+    props.flammability = Math.max(1, Math.min(9, props.flammability + randomInt(0, 2)));
+    props.notes = "随机挑战生成的复杂结构；" + (props.notes || "");
+    return {
+      id: "rand-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6),
+      systematicName: candidate.systematicName, formula: candidate.formula, molarMass: candidate.molarMass,
+      smiles: candidate.smiles, condensedFormula: candidate.condensedFormula,
+      skeletalSvg: renderSmilesToSkeletalSvg(candidate.smiles), displayModeFallback: "condensed",
+      graph: { nodes: [], edges: [] }, buildMethod: "initial", isOrganic: true, fragments: [],
+      functionalGroups: candidate.functionalGroups, properties: props, favorite: false, createdAt: Date.now(), sourceStage: 0
+    };
+  }
+
+  function fillRandomLoadout(enemyMolecule) {
+    const groups = enemyMolecule.functionalGroups || [];
+    const has = function (re) { return groups.some(function (g) { return re.test(g); }); };
+    const ammoPool = ["hcl", "naoh", "kmno4", "h2o2", "h2", "o3-oxidizer"];
+    if (has(/羧基|酚|酸性/)) ammoPool.push("koh", "naoh");
+    if (has(/氨基|碱性/)) ammoPool.push("hcl", "h2so4");
+    if (has(/烯|炔|醛|醇/)) ammoPool.push("kmno4", "k2cr2o7", "h2");
+    if (has(/卤代/)) ammoPool.push("naoh", "zn");
+    ammoPool.push("gas-cl2", "gas-f2", "gas-o3", "methyl-radical", "hydroxyl-radical");
+    const enemyAmmoSlots = pickMany(ammoPool, 3);
+    const toolPool = ["alcohol_lamp", "heat_pack", "bunsen_burner", "ice_bath", "nitrogen_shield", "argon_shield"];
+    const enemyToolSlots = pickMany(toolPool, 2).concat([null, null]);
+    return { enemyAmmoSlots: enemyAmmoSlots, enemyToolSlots: enemyToolSlots };
+  }
+
+  function generateRandomChallengeStage() {
+    const enemyMolecule = generateRandomMolecule();
+    const loadout = fillRandomLoadout(enemyMolecule);
+    const difficulty = {
+      aimError: 0.06 + Math.random() * 0.14,
+      reactionDelay: 600 + randomInt(0, 500),
+      cooldownMultiplier: 0.75 + Math.random() * 0.4,
+      slotWeights: ["acid", "base", "oxidizer", "reducer", "active_gas", "radical"]
+    };
+    const reward = Math.round(120 + enemyMolecule.molarMass / 2 + (enemyMolecule.functionalGroups || []).length * 15);
+    return {
+      stageId: "random", random: true, generatedBy: "local",
+      name: "随机挑战（本地） · " + enemyMolecule.systematicName,
+      enemyMolecule: enemyMolecule, enemyAmmoSlots: loadout.enemyAmmoSlots,
+      enemyToolSlots: loadout.enemyToolSlots, difficulty: difficulty,
+      reward: reward, unlockRequirement: 0
+    };
+  }
+
+  async function generateRandomChallengeStageLLM(options) {
+    const opts = options || {};
+    const ammoIds = getAmmunition().map(function (a) { return a.id; });
+    const toolIds = TOOLS.map(function (t) { return t.id; });
+    const responseInstructions = [
+      "任务 generate_random_challenge：为有机化学格斗游戏生成一个随机挑战对手分子。",
+      "要求：",
+      "1. 必须是有机物，相对分子质量在 150 到 850 之间，且不超过 1000。",
+      "2. 结构应较复杂：例如多取代苯环、多官能团脂肪链、芳香酯/酰胺/醚、含支链或不饱和键等；至少包含 2 个官能团或一个芳环加一个官能团。",
+      "3. 必须元素守恒，formula、condensedFormula、smiles 描述同一结构；smiles 必须是合法简化 SMILES。",
+      "4. systematicName 必须是中文系统命名法优先名称，禁止俗名和英文名；名称必须与结构一致，不能把 C3N4 命名为三氰基甲烷。",
+      "5. functionalGroups 是中文官能团名数组。",
+      "6. properties 必须包含 acidity、basicity、oxidizability、reducibility、stability、flammability、toxicity、corrosiveness、decompositionTemperature、notes；前八项 0-10 数字，分解温度 200-700°C，禁止全 0 且 50°C 的占位值。",
+      "7. enemyAmmoSlots 从下列 id 中选 3 个（可重复，需克制该分子）：" + ammoIds.join(", ") + "。",
+      "8. enemyToolSlots 从下列 id 中选 2 个再补两个 null，长度 4：" + toolIds.join(", ") + "。",
+      "9. reward 为 150-400 的整数。",
+      "10. 只返回严格 JSON：",
+      '{"valid":true,"systematicName":"中文系统命名","formula":"C8H8O2","molarMass":136.15,"smiles":"COc1ccccc1C(=O)O","condensedFormula":"CH3OC6H4COOH","skeletalSvg":"","isOrganic":true,"functionalGroups":["醚键","羧基","苯环"],"properties":{"acidity":6,"basicity":0,"oxidizability":2,"reducibility":1,"stability":6,"flammability":4,"toxicity":2,"corrosiveness":3,"decompositionTemperature":320,"notes":"随机挑战生成"},"enemyAmmoSlots":["naoh","kmno4","gas-cl2"],"enemyToolSlots":["bunsen_burner","ice_bath",null,null],"reward":220}'
+    ].join("\n");
+    try {
+      const result = await callAI([{
+        role: "user", content: JSON.stringify({
+          task: "generate_random_challenge", difficulty: opts.difficulty || "normal",
+          allowedAmmoIds: ammoIds, allowedToolIds: toolIds,
+          constraints: { minMolarMass: 150, maxMolarMass: 850, minFunctionalGroups: 2, systematicNameChinese: true, nonPlaceholderProperties: true }
+        })
+      }], {
+        responseInstructions: responseInstructions,
+        normalize: function (response) {
+          const raw = unwrapAIObject(response);
+          if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("随机挑战响应必须是 JSON 对象");
+          if (raw.valid === false) throw new Error(String(raw.error || "AI 拒绝生成随机分子"));
+          const systematicName = String(raw.systematicName || raw.iupacName || "").trim();
+          const formula = String(raw.formula || "").trim();
+          const smiles = String(raw.smiles || raw.canonicalSmiles || "").trim();
+          const condensedFormula = String(raw.condensedFormula || raw.condensed_formula || "").trim();
+          if (!systematicName || !/[\u3400-\u9fff]/.test(systematicName)) throw new Error("随机对手系统命名必须是中文");
+          if (!formula || calcMolarMass(formula) === null) throw new Error("随机对手化学式无法解析");
+          if (calcMolarMass(formula) > 1000) throw new Error("随机对手相对分子质量超过 1000");
+          if (calcMolarMass(formula) < 120) throw new Error("随机对手过于简单（分子量过小）");
+          if (!isOrganicFormula(formula) || raw.isOrganic === false) throw new Error("随机对手必须是有机物");
+          if (!smiles || !condensedFormula) throw new Error("随机对手缺少 smiles 或 condensedFormula");
+          if (formula === "C3N4" && /三氰基甲烷/.test(systematicName)) throw new Error("C3N4 不能命名为三氰基甲烷");
+          const propertiesRaw = raw.properties || {};
+          const propertyKeys = ["acidity", "basicity", "oxidizability", "reducibility", "stability", "flammability", "toxicity", "corrosiveness"];
+          const properties = {};
+          propertyKeys.forEach(function (key) {
+            const v = Number(propertiesRaw[key]);
+            if (!Number.isFinite(v)) throw new Error("properties 缺少有效数值：" + key);
+            properties[key] = Math.max(0, Math.min(10, v));
+          });
+          const decomp = Number(propertiesRaw.decompositionTemperature);
+          if (!Number.isFinite(decomp)) throw new Error("properties 缺少分解温度");
+          properties.decompositionTemperature = Math.max(180, Math.min(800, decomp));
+          properties.notes = String(propertiesRaw.notes || "AI 随机挑战生成");
+          if (properties.decompositionTemperature === 50 && propertyKeys.every(function (k) { return properties[k] === 0; })) throw new Error("随机对手性质为占位值");
+          const groups = Array.isArray(raw.functionalGroups) ? raw.functionalGroups.filter(function (g) { return typeof g === "string"; }) : [];
+          if (groups.length < 1) throw new Error("随机对手至少需要 1 个官能团描述");
+          const validAmmoSet = new Set(ammoIds);
+          let enemyAmmoSlots = Array.isArray(raw.enemyAmmoSlots) ? raw.enemyAmmoSlots.map(function (id) { return validAmmoSet.has(id) ? id : null; }).slice(0, 3) : [];
+          while (enemyAmmoSlots.length < 3) enemyAmmoSlots.push(null);
+          const validToolSet = new Set(toolIds);
+          let enemyToolSlots = Array.isArray(raw.enemyToolSlots) ? raw.enemyToolSlots.map(function (id) { return (id && validToolSet.has(id)) ? id : null; }).slice(0, 4) : [];
+          while (enemyToolSlots.length < 4) enemyToolSlots.push(null);
+          const reward = Math.max(150, Math.min(400, Math.round(Number(raw.reward) || 200)));
+          return {
+            systematicName: systematicName, formula: formula, molarMass: calcMolarMass(formula),
+            smiles: smiles, condensedFormula: condensedFormula,
+            skeletalSvg: sanitizeSkeletalSvg(raw.skeletalSvg || "") || renderSmilesToSkeletalSvg(smiles),
+            isOrganic: true, functionalGroups: groups, properties: properties,
+            enemyAmmoSlots: enemyAmmoSlots, enemyToolSlots: enemyToolSlots, reward: reward
+          };
+        },
+        validate: function (r) {
+          return r && r.formula && calcMolarMass(r.formula) !== null && calcMolarMass(r.formula) <= 1000 &&
+            isOrganicFormula(r.formula) && /[\u3400-\u9fff]/.test(r.systematicName) && r.smiles && r.condensedFormula && validProperties(r.properties);
+        }
+      });
+      const enemyMolecule = {
+        id: "rand-llm-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6),
+        systematicName: result.systematicName, formula: result.formula, molarMass: result.molarMass,
+        smiles: result.smiles, condensedFormula: result.condensedFormula, skeletalSvg: result.skeletalSvg,
+        displayModeFallback: "condensed", graph: { nodes: [], edges: [] }, buildMethod: "initial",
+        isOrganic: true, fragments: [], functionalGroups: result.functionalGroups,
+        properties: Object.assign({}, DEFAULT_PROPERTIES, result.properties),
+        favorite: false, createdAt: Date.now(), sourceStage: 0
+      };
+      const fallback = fillRandomLoadout(enemyMolecule);
+      const enemyAmmoSlots = result.enemyAmmoSlots.filter(Boolean).length ? result.enemyAmmoSlots : fallback.enemyAmmoSlots;
+      const enemyToolSlots = result.enemyToolSlots.filter(Boolean).length ? result.enemyToolSlots : fallback.enemyToolSlots;
+      return {
+        stageId: "random", random: true, generatedBy: "llm",
+        name: "随机挑战 · " + enemyMolecule.systematicName,
+        enemyMolecule: enemyMolecule, enemyAmmoSlots: enemyAmmoSlots, enemyToolSlots: enemyToolSlots,
+        difficulty: { aimError: 0.06 + Math.random() * 0.14, reactionDelay: 600 + Math.floor(Math.random() * 500), cooldownMultiplier: 0.75 + Math.random() * 0.4, slotWeights: ["acid", "base", "oxidizer", "reducer", "active_gas", "radical"] },
+        reward: result.reward, unlockRequirement: 0
+      };
+    } catch (err) {
+      console.warn("[ChemGame] LLM 随机挑战生成失败，回退本地生成器：", err && err.message);
+      return generateRandomChallengeStage();
+    }
+  }
+
+  function setMode(mode) {
+    if (!["skeletal", "condensed", "formula"].includes(mode)) throw new Error("显示模式无效");
+    StorageAdapter.updateSlot(null, function (slot) { slot.settings.displayMode = mode; });
+    window.dispatchEvent(new CustomEvent("chemgame:modechange", { detail: mode }));
+  }
+  function getMode() { return StorageAdapter.getActiveSlot().settings.displayMode; }
+  function renderMolecule(molecule, options) {
+    if (!molecule) return '<div class="molecule-graphic empty">尚无分子</div>';
+    const mode = (options && options.mode) || getMode();
+    if (mode === "skeletal") {
+      const safe = sanitizeSkeletalSvg(molecule.skeletalSvg || "") || renderSmilesToSkeletalSvg(molecule.smiles || "");
+      if (safe) return '<div class="molecule-graphic skeletal">' + safe + "</div>";
+      return '<div class="molecule-graphic condensed"><span>' + escapeHtml(molecule.condensedFormula || molecule.formula) + '</span><small>结构简式降级显示</small></div>';
+    }
+    const text = mode === "formula" ? molecule.formula : molecule.condensedFormula;
+    return '<div class="molecule-graphic ' + mode + '"><span>' + escapeHtml(text || molecule.formula) + "</span></div>";
+  }
+  const MoleculeDisplay = {
+    render: renderMolecule, setMode: setMode, getMode: getMode,
+    onModeChange: function (callback) { window.addEventListener("chemgame:modechange", callback); }
+  };
+
+  function saveMolecule(molecule) {
+    const slot = StorageAdapter.getActiveSlot();
+    const validation = validateMolecule(molecule); if (!validation.valid) throw new Error(validation.error);
+    if (molecule.graph && Array.isArray(molecule.graph.nodes) && molecule.graph.nodes.length) {
+      const graphValidation = validateGraph(molecule.graph); if (!graphValidation.valid) throw new Error(graphValidation.error);
+      if (graphToFormula(molecule.graph) !== molecule.formula) throw new Error("分子图与保存化学式不一致");
+    }
+    if (slot.molecules.length >= Math.min(MAX_MOLECULES, slot.maxMoleculeSlots)) throw new Error("分子库已满，请删除分子或扩容");
+    if (!validateUniqueName(slot, molecule.systematicName)) throw new Error("已存在同名分子");
+    const saved = Object.assign({}, deepClone(molecule), { id: "mol-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), molarMass: validation.molarMass, createdAt: Date.now() });
+    StorageAdapter.updateSlot(slot.id, function (s) { s.molecules.push(saved); });
+    restoreFixedInventory(slot.id); return saved;
+  }
+  function copyMolecule(id) {
+    const slot = StorageAdapter.getActiveSlot(), molecule = slot.molecules.find(function (m) { return m.id === id; });
+    if (!molecule) throw new Error("找不到分子");
+    const copy = Object.assign({}, deepClone(molecule), { systematicName: molecule.systematicName + "（副本）" });
+    const saved = saveMolecule(copy); restoreFixedInventory(slot.id); return saved;
+  }
+  function deleteMolecule(id) {
+    const slot = StorageAdapter.getActiveSlot();
+    if (slot.molecules.length <= 1) throw new Error("至少保留一个分子");
+    return StorageAdapter.updateSlot(slot.id, function (s) {
+      s.molecules = s.molecules.filter(function (m) { return m.id !== id; });
+      if (s.activeMoleculeId === id) s.activeMoleculeId = s.molecules[0] ? s.molecules[0].id : null;
+    });
+  }
+  function updateAmmoSlot(slotIndex, ammoId) {
+    if (slotIndex < 0 || slotIndex > 2) throw new Error("弹槽编号无效");
+    return StorageAdapter.updateSlot(null, function (slot) {
+      if (ammoId && !getAmmunition().some(function (a) { return a.id === ammoId; })) throw new Error("弹药类型无效");
+      if (ammoId && !(Number(slot.ammoInventory[ammoId]) > 0)) throw new Error("背包中没有该弹药");
+      slot.ammoSlots[slotIndex] = ammoId || null;
+    });
+  }
+  function updateToolSlot(slotIndex, toolId) {
+    if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex > 3) throw new Error("工具槽编号无效");
+    return StorageAdapter.updateSlot(null, function (slot) {
+      if (toolId && !TOOLS.some(function (tool) { return tool.id === toolId; })) throw new Error("工具类型无效");
+      if (toolId && !(Number(slot.toolInventory && slot.toolInventory[toolId]) > 0)) throw new Error("背包中没有该工具");
+      slot.toolSlots[slotIndex] = toolId || null;
+    });
+  }
+  function purchaseGroup(groupId) {
+    const group = getFunctionalGroups().find(function (item) { return item.id === groupId; });
+    if (!group) throw new Error("找不到该官能团商品");
+    return StorageAdapter.updateSlot(null, function (slot) {
+      if (Number(slot.fixedInventory.groups[groupId]) > 0) throw new Error("已经拥有该官能团积木");
+      if (group.source !== "builtin" && !group.onSale) throw new Error("外部数据需先确认上架后才能购买");
+      const price = Math.max(0, Number(group.price) || 0);
+      if (slot.currency < price) throw new Error("研究经费不足");
+      slot.currency -= price; slot.fixedInventory.groups[groupId] = 1; slot.inventory.groups[groupId] = 1;
+    });
+  }
+  function purchaseTool(toolId) {
+    const tool = TOOLS.find(function (item) { return item.id === toolId; });
+    if (!tool) throw new Error("工具类型无效");
+    return StorageAdapter.updateSlot(null, function (slot) {
+      if ((Number(slot.toolInventory[toolId]) || 0) > 0) throw new Error("已经拥有该工具");
+      if (slot.currency < tool.price) throw new Error("研究经费不足");
+      slot.currency -= tool.price; slot.toolInventory[toolId] = 1;
+    });
+  }
+  function purchaseAmmo(ammoId) {
+    const ammo = getAmmunition().find(function (item) { return item.id === ammoId; });
+    if (!ammo) throw new Error("弹药类型无效");
+    return StorageAdapter.updateSlot(null, function (slot) {
+      if (Number(slot.ammoInventory[ammoId]) > 0) throw new Error("已经拥有该弹药");
+      if (ammo.source && ammo.source !== "builtin" && !ammo.onSale) throw new Error("外部数据需先确认上架后才能购买");
+      if (slot.currency < ammo.price) throw new Error("研究经费不足");
+      slot.currency -= ammo.price; slot.ammoInventory[ammoId] = 1;
+      const emptyIndex = slot.ammoSlots.findIndex(function (x) { return !x; });
+      if (emptyIndex >= 0) slot.ammoSlots[emptyIndex] = ammoId;
+    });
+  }
+  function purchaseSlotExpansion() {
+    return StorageAdapter.updateSlot(null, function (slot) {
+      if (slot.maxMoleculeSlots >= MAX_MOLECULES) throw new Error("分子槽位已达上限");
+      const price = 80 + (slot.maxMoleculeSlots - 12) * 20;
+      if (slot.currency < price) throw new Error("研究经费不足");
+      slot.currency -= price; slot.maxMoleculeSlots += 1;
+    });
+  }
+  function callExternalProxy(targetUrl) {
+    const base = StorageAdapter.getApiBaseUrl();
+    if (!base) return Promise.reject(new Error("未配置 API_BASE_URL"));
+    const url = base + (base.indexOf("?") >= 0 ? "&" : "?") + "url=" + encodeURIComponent(targetUrl);
+    const controller = new AbortController();
+    const timer = setTimeout(function () { controller.abort(); }, 15000);
+    return fetch(url, { method: "GET", signal: controller.signal })
+      .then(function (res) { if (!res.ok) throw new Error("外部数据代理 HTTP " + res.status); return res.text(); })
+      .then(function (text) { if (/^\s*<!DOCTYPE|^\s*<html/i.test(text)) throw new Error("该链接不是 JSON/CSV/SMARTS 原始数据"); return text; })
+      .finally(function () { clearTimeout(timer); });
+  }
+
+  window.ChemGame = {
+    INITIAL_CURRENCY: INITIAL_CURRENCY, LOOT_SAVE_COST: LOOT_SAVE_COST, MAX_MOLECULES: MAX_MOLECULES,
+    PYROLYSIS_SHIELD_MS: PYROLYSIS_SHIELD_MS, GAS_FIELD_DURATION: GAS_FIELD_DURATION,
+    ELEMENTS: ELEMENTS, VALENCE_TABLE: VALENCE_TABLE, DEFAULT_PROPERTIES: DEFAULT_PROPERTIES,
+    FRAGMENTS: FRAGMENTS, AMMUNITION: AMMUNITION, TOOLS: TOOLS, RADICAL_EFFECTS: RADICAL_EFFECTS,
+    STAGES: STAGES, GROUP_TEMPLATES: GROUP_TEMPLATES,
+    getFunctionalGroups: getFunctionalGroups, getRadicals: getRadicals, getTools: getTools,
+    isGroupOwned: isGroupOwned, isToolOwned: isToolOwned, getFragments: getFragments,
+    getAmmunition: getAmmunition, matchLocalGroups: matchLocalGroups, DataImporters: window.ChemDataImporters,
+    parseFormula: parseFormula, calcMolarMass: calcMolarMass, isOrganicFormula: isOrganicFormula,
+    validateGraph: validateGraph, graphToFormula: graphToFormula, graphToSmiles: graphToSmiles,
+    renderPropertyPanel: renderPropertyPanel, validateMolecule: validateMolecule,
+    getMaxStableProduct: getMaxStableProduct, getMaxOrganicProduct: getMaxOrganicProduct,
+    validateUniqueName: validateUniqueName, sanitizeSkeletalSvg: sanitizeSkeletalSvg,
+    renderSmilesToSkeletalSvg: renderSmilesToSkeletalSvg, getMoleculeRadius: getMoleculeRadius,
+    MoleculeDisplay: MoleculeDisplay, StorageAdapter: StorageAdapter,
+    restoreFixedInventory: restoreFixedInventory, callAI: callAI, callZhipu: callAI,
+    inferMolecule: inferMolecule, judgeReaction: judgeReaction, judgePyrolysis: judgePyrolysis,
+    localInferMolecule: localInferMolecule, localJudgeReaction: localJudgeReaction,
+    localJudgePyrolysis: localJudgePyrolysis, resetAiStatus: resetAiStatus, isAiDisabled: isAiDisabled,
+    applyRadicalEffect: applyRadicalEffect, saveMolecule: saveMolecule, copyMolecule: copyMolecule,
+    deleteMolecule: deleteMolecule, updateAmmoSlot: updateAmmoSlot, updateToolSlot: updateToolSlot,
+    purchaseGroup: purchaseGroup, purchaseTool: purchaseTool, purchaseAmmo: purchaseAmmo,
+    purchaseSlotExpansion: purchaseSlotExpansion, callExternalProxy: callExternalProxy,
+    toast: toast, escapeHtml: escapeHtml, deepClone: deepClone, makeStageMolecule: makeStageMolecule,
+    generateRandomMolecule: generateRandomMolecule,
+    generateRandomChallengeStage: generateRandomChallengeStage,
+    generateRandomChallengeStageLLM: generateRandomChallengeStageLLM
+  };
+}());

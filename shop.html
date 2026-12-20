@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>研究商店 · 分子斗场</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="data/functional-groups.js"></script>
+  <script defer src="data/radicals.js"></script>
+  <script defer src="data/importers.js"></script>
+  <script defer src="game.js"></script>
+  <script defer src="shop.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html"><span class="brand-mark">⬡</span> 分子斗场</a>
+    <nav><a href="index.html">实验室</a><a href="assemble.html">组装</a><a href="build.html">碳链构建</a><a class="active" href="shop.html">商店</a><a href="fight.html">闯关</a></nav>
+    <div class="top-actions"><span class="currency-mini">◈ <b id="shopCurrency"></b></span><label class="mode-control">显示模式 <button id="modeButton" class="button subtle"></button></label></div>
+  </header>
+  <main class="page-shell">
+    <section class="hero-panel compact"><div><p class="eyebrow">RESEARCH MARKET</p><h1>研究补给站</h1><p class="muted">购买官能团积木、试剂弹药和战斗工具；工具可配置到 Q / E / R / F 四个槽位。</p></div></section>
+    <div class="shop-layout">
+      <div class="shop-main">
+        <section class="panel"><div class="section-heading"><div><p class="eyebrow">STRUCTURE PARTS</p><h2>原子与官能团积木包</h2></div></div><p class="muted">积木工具箱可直接拖入原子与内置官能团；此处用于扩充可购买库存及外部导入商品。</p><div id="fragmentShop" class="shop-grid"></div></section>
+        <section class="panel"><div class="section-heading"><div><p class="eyebrow">PROJECTILES</p><h2>弹药商店</h2></div></div><div id="ammoShop" class="shop-grid"></div></section>
+        <section class="panel"><div class="section-heading"><div><p class="eyebrow">LAB TOOLS</p><h2>温控与保护工具</h2></div></div><div id="toolShop" class="shop-grid"></div></section>
+        <section class="panel"><div class="section-heading"><div><p class="eyebrow">UPGRADES</p><h2>实验室补给</h2></div></div><div class="upgrade-row">
+          <div><strong>分子库扩容</strong><p class="muted">当前 <span id="capacity"></span> 格，上限 30 格；每次增加 1 格。</p></div><button id="expandSlots" class="button primary"></button>
+          <div><strong>随机碎片包</strong><p class="muted">随机获得 3 份基础结构片段。</p></div><button id="randomPack" class="button">购买 · 90 ◈</button>
+        </div></section>
+        <details class="panel data-source-panel" id="dataSourcePanel">
+          <summary><span><p class="eyebrow">OFFLINE FIRST</p><strong>外部化学数据源</strong></span><span class="summary-count" id="dataSourceCount"></span></summary>
+          <p class="muted">内置库离线可用。导入结果先进入本地缓存，不会自动上架；确认上架后才可购买。可粘贴 JSON/CSV/SMARTS 文本，或填写 URL（需设置 API_BASE_URL 代理）。</p>
+          <div class="data-source-status" id="dataSourceStatus"></div>
+          <div class="data-import-row"><label>SMARTS 列表<textarea id="smartsInput" rows="2" placeholder="SMARTS 列表 URL 或本地文本"></textarea></label><div><button class="button" data-import="smarts">导入 SMARTS</button><button class="button subtle" data-example="smarts">填入示例</button></div></div>
+          <div class="data-import-row"><label>RDKit 官能团 TSV<textarea id="rdkitInput" rows="2" placeholder="RDKit TSV URL 或本地文本"></textarea></label><div><button class="button" data-import="rdkit">导入 RDKit TSV</button><button class="button subtle" data-example="rdkit">填入示例</button></div></div>
+          <div class="data-import-row"><label>Zenodo 官能团集<textarea id="zenodoInput" rows="2" placeholder="Zenodo JSON/CSV URL 或本地文本"></textarea></label><div><button class="button" data-import="zenodo">导入 Zenodo</button><button class="button subtle" data-example="zenodo">填入示例</button></div></div>
+          <div class="data-import-row"><label>RadLogk-AI 自由基 CSV<textarea id="radlogkInput" rows="2" placeholder="RadLogk CSV URL 或本地文本"></textarea></label><div><button class="button" data-import="radlogk">导入 RadLogk</button><button class="button subtle" data-example="radlogk">填入示例</button></div></div>
+          <div class="data-import-row"><label>NIST CCCBDB 自由基列表<textarea id="nistInput" rows="2" placeholder="NIST JSON/CSV URL 或本地文本"></textarea></label><div><button class="button" data-import="nist">导入 NIST</button><button class="button subtle" data-example="nist">填入示例</button></div></div>
+          <div class="data-source-actions"><button class="button danger" id="clearExternalCache">清空外部缓存</button></div>
+          <h3 class="subheading">待确认上架</h3><div id="externalListings" class="external-listings"></div>
+          <div id="importReport" class="import-report" aria-live="polite"></div>
+        </details>
+      </div>
+      <aside class="shop-aside">
+        <section class="panel"><div class="section-heading"><div><p class="eyebrow">LOADOUT</p><h2>弹槽装备</h2></div></div><div id="ammoSlots" class="loadout-list"></div><p class="hint">战斗中按 1 / 2 / 3 发射。弹药不消耗，仅受冷却时间限制。</p></section>
+        <section class="panel"><div class="section-heading"><div><p class="eyebrow">TOOL LOADOUT</p><h2>工具槽装备</h2></div></div><div id="toolSlots" class="loadout-list"></div><p class="hint">战斗中按 Q / E / R / F 使用；温度工具和保护气均有独立冷却。</p></section>
+        <section class="panel"><div class="section-heading"><div><p class="eyebrow">INVENTORY</p><h2>背包</h2></div></div><div id="inventory" class="inventory-list"></div></section>
+      </aside>
+    </div>
+  </main>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

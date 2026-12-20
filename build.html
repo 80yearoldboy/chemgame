@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>碳链构建 · 分子斗场</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="data/functional-groups.js"></script>
+  <script defer src="data/radicals.js"></script>
+  <script defer src="data/importers.js"></script>
+  <script defer src="game.js"></script>
+  <script defer src="build.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html"><span class="brand-mark">⬡</span> 分子斗场</a>
+    <nav><a href="index.html">实验室</a><a href="assemble.html">组装</a><a class="active" href="build.html">碳链构建</a><a href="shop.html">商店</a><a href="fight.html">闯关</a></nav>
+    <div class="top-actions"><label class="mode-control">显示模式 <button id="modeButton" class="button subtle"></button></label></div>
+  </header>
+  <main class="page-shell">
+    <section class="hero-panel compact"><div><p class="eyebrow">CARBON SKELETON BUILDER</p><h1>碳链构建</h1><p class="muted">从碳骨架出发，以已拥有的官能团替代氢，或在碳碳单键间插入醚氧。</p></div></section>
+    <div class="build-layout">
+      <section class="panel build-controls">
+        <div class="section-heading"><div><p class="eyebrow">SKELETON</p><h2>碳骨架</h2></div></div>
+        <label>碳原子数<select id="carbonCount"></select></label>
+        <button id="createChain" class="button primary full-width">生成直链烷烃骨架</button>
+        <hr>
+        <div class="section-heading"><div><p class="eyebrow">SUBSTITUTION</p><h2>取代基</h2></div></div>
+        <label>碳原子位置<select id="substitutionPosition"></select></label>
+        <label>官能团积木<select id="substitutionGroup"></select></label>
+        <button id="addSubstitution" class="button full-width">添加取代基</button>
+        <hr>
+        <div class="section-heading"><div><p class="eyebrow">ETHER LINK</p><h2>醚氧插入</h2></div></div>
+        <label>碳碳键<select id="etherBond"></select></label>
+        <button id="insertEther" class="button full-width">在选中键间插入 O</button>
+        <p class="hint">未拥有的官能团会显示为锁定状态；可在商店购买后返回使用。</p>
+        <a class="button subtle full-width" href="shop.html">前往商店解锁积木</a>
+      </section>
+      <section class="panel build-canvas-panel">
+        <div class="section-heading"><div><p class="eyebrow">MOLECULAR GRAPH</p><h2>结构画布</h2></div><span id="buildGraphSummary" class="count-pill">尚无结构</span></div>
+        <div id="buildCanvas" class="build-canvas"><svg id="buildEdges" viewBox="0 0 1000 500" preserveAspectRatio="none"></svg><div id="buildNodes"></div><p id="buildCanvasHint" class="canvas-empty">先生成碳链骨架</p></div>
+        <div id="buildStatus" class="status-text">等待生成结构</div>
+        <div class="toolbar"><button id="clearBuild" class="button subtle">清空</button><button id="resetBuild" class="button subtle">重置</button></div>
+      </section>
+      <aside class="panel build-preview-panel">
+        <div class="section-heading"><div><p class="eyebrow">ANALYSIS</p><h2>预览与性质</h2></div></div>
+        <div id="buildLocalSummary" class="build-local-summary"><p class="muted">结构生成后显示本地化学式与摩尔质量。</p></div>
+        <div id="buildPreview" class="property-panel-host"><p class="muted">分析成功后显示分子性质。</p></div>
+        <p id="buildAnalysisStatus" class="status-text">尚未分析</p>
+      </aside>
+    </div>
+    <div class="toolbar build-actions"><button id="analyzeBuild" class="button primary">分析结构</button><button id="retryBuild" class="button" hidden>重试分析</button><button id="saveBuild" class="button" disabled>保存为新分子</button><button id="copyBuild" class="button" disabled>复制为新分子</button></div>
+  </main>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>俯视斗场 · 分子斗场</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="data/functional-groups.js"></script>
+  <script defer src="data/radicals.js"></script>
+  <script defer src="data/importers.js"></script>
+  <script defer src="game.js"></script>
+  <script defer src="fight.js"></script>
+</head>
+<body class="fight-page">
+  <header class="topbar">
+    <a class="brand" href="index.html"><span class="brand-mark">⬡</span> 分子斗场</a>
+    <nav><a href="index.html">实验室</a><a href="assemble.html">组装</a><a href="build.html">碳链构建</a><a href="shop.html">商店</a><a class="active" href="fight.html">闯关</a></nav>
+    <div class="top-actions"><label class="mode-control">显示模式 <button id="modeButton" class="button subtle"></button></label></div>
+  </header>
+  <main class="page-shell battle-shell">
+    <section class="panel battle-preparation">
+      <div class="section-heading"><div><p class="eyebrow">STAGE SELECT</p><h1>俯视斗场准备</h1></div><a class="text-link" href="shop.html">配置弹槽 →</a></div>
+      <div class="prep-grid">
+        <label>选择关卡<select id="stageSelect"></select></label>
+        <label>出战分子<select id="moleculeSelect"></select></label>
+        <div id="selectedMolecule" class="selected-molecule"></div>
+      </div>
+      <div id="ammoWarning" class="warning-banner" hidden>请在商店装备弹药或工具，才能开始战斗。</div>
+      <div id="stageHint" class="hint"></div>
+      <div class="toolbar"><button id="startBattle" class="button primary">开始战斗</button><button id="resetBattle" class="button" disabled>重置战斗</button><a class="button subtle" href="index.html">返回实验室</a></div>
+    </section>
+
+    <section id="arenaSection" class="arena-panel" hidden>
+      <div class="arena-topline"><span id="battleStatus" class="status-text">准备就绪</span><div><b id="timer">180</b><span> 秒</span><span class="temperature">温度 <b id="temperature">25</b>°C</span></div></div>
+      <div class="battle-layout">
+        <div class="arena-column">
+          <div class="arena arena-topdown">
+            <canvas id="battleCanvas" width="1000" height="620" aria-label="俯视分子斗场"></canvas>
+            <div id="fighterLayer" class="fighter-layer"><div id="playerToken" class="fighter-token-position"></div><div id="enemyToken" class="fighter-token-position"></div></div>
+          </div>
+          <div class="battle-lower">
+            <section class="panel inset"><h3>弹槽 <small>WASD 移动 · 鼠标/方向键瞄准 · 1 / 2 / 3 发射</small></h3><div id="battleSlots" class="battle-slots"></div></section>
+            <section class="panel inset"><h3>工具槽 <small>Q / E / R / F 使用 · 温控、保护气与热裂解</small></h3><div id="battleTools" class="battle-slots"></div></section>
+            <section class="panel inset"><h3>游离自由基 <small>缓慢漂移，接触后触发效果且不会消失</small></h3><div id="radicalList" class="radical-list">当前没有游离自由基</div></section>
+            <section class="panel inset"><h3>活泼气体域 <small>持续生效，受惰性保护气屏蔽</small></h3><div id="gasFieldList" class="radical-list">当前没有气体域</div></section>
+          </div>
+        </div>
+        <aside class="battle-properties">
+          <details id="playerDetails" class="panel battle-property-panel" open>
+            <summary><span><i class="fighter-dot player-dot"></i> 玩家 1</span><strong id="playerSummary"></strong></summary>
+            <div id="playerPanel" class="fighter-property-content"></div>
+          </details>
+          <details id="enemyDetails" class="panel battle-property-panel" open>
+            <summary><span><i class="fighter-dot enemy-dot"></i> AI 对手</span><strong id="enemySummary"></strong></summary>
+            <div id="enemyPanel" class="fighter-property-content"></div>
+          </details>
+        </aside>
+      </div>
+    </section>
+
+    <section id="resultPanel" class="result-panel panel" hidden>
+      <p class="eyebrow">BATTLE RESULT</p><h2 id="resultTitle"></h2><p id="resultText" class="muted"></p>
+      <div id="lootPreview"></div><div class="toolbar"><button id="saveLoot" class="button primary" hidden>花费 50 ◈ 保存战利品</button><button id="closeResult" class="button">返回准备</button></div>
+    </section>
+  </main>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

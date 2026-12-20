@@ -1,0 +1,307 @@
+(function () {
+  "use strict";
+  const G = window.ChemGame;
+  const $ = function (id) { return document.getElementById(id); };
+  const atoms = ["C", "N", "O", "S", "P", "F", "Cl", "Br", "I"];
+  const width = 1000, height = 650;
+  let graph = { nodes: [], edges: [] };
+  let selectedNodeId = null, connectFrom = null, connecting = false;
+  let analyzedMolecule = null, dragging = null;
+  const modeNames = { skeletal: "键线式", condensed: "结构简式", formula: "分子式" };
+
+  function showMode() { $("modeButton").textContent = modeNames[G.MoleculeDisplay.getMode()]; }
+  function setStatus(message, kind) {
+    $("assemblyStatus").textContent = message;
+    $("assemblyStatus").className = "status-text" + (kind ? " " + kind : "");
+  }
+  function invalidateAnalysis() {
+    analyzedMolecule = null;
+    $("saveMolecule").disabled = true;
+    $("retryAnalysis").hidden = true;
+    $("previewContent").innerHTML = '<p class="muted">结构已更改，请重新分析。</p>';
+    $("analysisStatus").textContent = "尚未分析";
+  }
+  function addTool(container, type, symbol, name) {
+    const item = document.createElement("button");
+    item.type = "button";
+    const owned = type !== "group" || G.isGroupOwned(symbol);
+    item.className = "assembly-tool-block " + (type === "atom" ? "atom-tool" : "group-tool") + (owned ? "" : " locked");
+    item.draggable = owned;
+    item.disabled = !owned;
+    item.dataset.blockType = type;
+    item.dataset.blockId = symbol;
+    const groupData = type === "group" ? G.getFunctionalGroups().find(function (group) { return group.id === symbol; }) : null;
+    const sourceName = { builtin: "内置", smarts: "SMARTS", rdkit: "RDKit", zenodo: "Zenodo" }[groupData && groupData.source] || "内置";
+    item.innerHTML = '<strong>' + G.escapeHtml(name) + '</strong><small>' +
+      G.escapeHtml(type === "atom" ? symbol : (G.GROUP_TEMPLATES.find(function (group) { return group.id === symbol; }).formulaContribution)) +
+      '</small>' + (type === "group" ? '<small class="source-badge">' + sourceName + '</small>' +
+        '<small class="ownership-badge">' + (owned ? "已拥有" : "未拥有 · 商店购买") + '</small>' : "");
+    item.addEventListener("dragstart", function (event) {
+      event.dataTransfer.setData("application/x-chemgame-block", JSON.stringify({ type: type, id: symbol }));
+      event.dataTransfer.effectAllowed = "copy";
+    });
+    container.appendChild(item);
+  }
+  function renderTools() {
+    $("atomTools").innerHTML = "";
+    $("groupTools").innerHTML = "";
+    atoms.forEach(function (symbol) { addTool($("atomTools"), "atom", symbol, symbol); });
+    G.GROUP_TEMPLATES.forEach(function (group) { addTool($("groupTools"), "group", group.id, group.name); });
+  }
+  function newId(prefix) { return prefix + "-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+  function addBlock(type, id, x, y) {
+    if (type === "group" && !G.isGroupOwned(id)) {
+      G.toast("尚未拥有该官能团积木，请先前往商店购买", "error");
+      return;
+    }
+    const node = {
+      id: newId(type === "atom" ? "atom" : "group"), type: type,
+      x: Math.max(35, Math.min(width - 35, x)), y: Math.max(35, Math.min(height - 35, y)),
+      bondsUsed: 0
+    };
+    if (type === "atom") node.symbol = id;
+    else {
+      node.groupId = id;
+      node.symbol = G.GROUP_TEMPLATES.find(function (group) { return group.id === id; }).formulaContribution;
+    }
+    graph.nodes.push(node);
+    selectedNodeId = node.id;
+    invalidateAnalysis();
+    renderGraph();
+  }
+  function blockCoordinates(event) {
+    const rect = $("assemblyCanvas").getBoundingClientRect();
+    return { x: (event.clientX - rect.left) / rect.width * width, y: (event.clientY - rect.top) / rect.height * height };
+  }
+  function labelFor(node) {
+    return node.type === "atom" ? node.symbol : (G.GROUP_TEMPLATES.find(function (group) { return group.id === node.groupId; }) || {}).name || node.groupId;
+  }
+  function nodeValenceText(node) {
+    if (node.type === "group") {
+      const template = G.GROUP_TEMPLATES.find(function (group) { return group.id === node.groupId; });
+      return "连接点 " + (node.bondsUsed || 0) + "/" + template.connectionPoints;
+    }
+    const valences = G.VALENCE_TABLE[node.symbol], used = Number(node.bondsUsed) || 0;
+    const target = valences.find(function (value) { return value >= used; });
+    return target === undefined ? "价键超限" : "自动补 H " + Math.floor(target - used);
+  }
+  function renderGraph() {
+    const nodesLayer = $("assemblyNodes"), svg = $("assemblyEdges");
+    nodesLayer.innerHTML = "";
+    svg.innerHTML = "";
+    const validation = graph.nodes.length ? G.validateGraph(graph) : { valid: false, error: "尚无节点" };
+    graph.edges.forEach(function (edge) {
+      const from = graph.nodes.find(function (node) { return node.id === edge.from; });
+      const to = graph.nodes.find(function (node) { return node.id === edge.to; });
+      if (!from || !to) return;
+      const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+      line.setAttribute("x1", from.x); line.setAttribute("y1", from.y);
+      line.setAttribute("x2", to.x); line.setAttribute("y2", to.y);
+      line.setAttribute("class", "assembly-bond bond-" + edge.type);
+      svg.appendChild(line);
+      if (edge.type !== "single") {
+        const label = document.createElementNS("http://www.w3.org/2000/svg", "text");
+        label.setAttribute("x", (from.x + to.x) / 2);
+        label.setAttribute("y", (from.y + to.y) / 2 - 7);
+        label.setAttribute("class", "bond-label");
+        label.textContent = edge.type === "double" ? "=" : edge.type === "triple" ? "≡" : ":";
+        svg.appendChild(label);
+      }
+    });
+    graph.nodes.forEach(function (node) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "assembly-node " + (node.type === "group" ? "group-node" : "atom-node") +
+        (node.id === selectedNodeId ? " selected" : "") + (node.id === connectFrom ? " connect-origin" : "");
+      button.style.left = (node.x / width * 100) + "%";
+      button.style.top = (node.y / height * 100) + "%";
+      button.dataset.nodeId = node.id;
+      button.innerHTML = '<strong>' + G.escapeHtml(labelFor(node)) + '</strong><small>' +
+        G.escapeHtml(nodeValenceText(node)) + '</small>';
+      button.addEventListener("pointerdown", startDragging);
+      button.addEventListener("click", handleNodeClick);
+      nodesLayer.appendChild(button);
+    });
+    $("canvasHint").hidden = graph.nodes.length > 0;
+    $("graphSummary").textContent = graph.nodes.length + " 个积木 · " + graph.edges.length + " 条键";
+    if (!graph.nodes.length) setStatus("选择积木开始构建结构");
+    else if (!validation.valid && validation.error !== "所有积木必须连接成同一分子") setStatus(validation.error, "error");
+    else setStatus(connecting ? (connectFrom ? "选择另一个积木完成连接" : "选择第一个连接点") : "结构已更新");
+  }
+  function startDragging(event) {
+    if (connecting) return;
+    const node = graph.nodes.find(function (item) { return item.id === event.currentTarget.dataset.nodeId; });
+    if (!node) return;
+    selectedNodeId = node.id;
+    dragging = { node: node, pointerId: event.pointerId, moved: false };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    event.currentTarget.classList.add("selected");
+    event.preventDefault();
+  }
+  function makeBond(from, to) {
+    if (from === to) { G.toast("不能将积木连接到自身", "error"); return false; }
+    if (graph.edges.some(function (edge) { return (edge.from === from && edge.to === to) || (edge.from === to && edge.to === from); })) {
+      G.toast("这两个积木已经连接", "error");
+      return false;
+    }
+    const edge = { id: newId("bond"), from: from, to: to, type: $("bondType").value };
+    graph.edges.push(edge);
+    const result = G.validateGraph(graph);
+    if (!result.valid && result.error !== "所有积木必须连接成同一分子") {
+      graph.edges.pop();
+      G.toast(result.error, "error");
+      return false;
+    }
+    invalidateAnalysis();
+    return true;
+  }
+  function handleNodeClick(event) {
+    const id = event.currentTarget.dataset.nodeId;
+    selectedNodeId = id;
+    if (connecting) {
+      if (!connectFrom) connectFrom = id;
+      else if (makeBond(connectFrom, id)) {
+        connectFrom = id;
+        G.toast("化学键已建立，可继续连接其他积木");
+      }
+    }
+    renderGraph();
+  }
+  function deleteSelected() {
+    if (!selectedNodeId) { G.toast("请先选择要删除的积木", "error"); return; }
+    graph.nodes = graph.nodes.filter(function (node) { return node.id !== selectedNodeId; });
+    graph.edges = graph.edges.filter(function (edge) { return edge.from !== selectedNodeId && edge.to !== selectedNodeId; });
+    if (connectFrom === selectedNodeId) connectFrom = null;
+    selectedNodeId = null;
+    invalidateAnalysis();
+    renderGraph();
+  }
+  function duplicateSelected() {
+    const node = graph.nodes.find(function (item) { return item.id === selectedNodeId; });
+    if (!node) { G.toast("请先选择要复制的积木", "error"); return; }
+    const copy = Object.assign({}, node, { id: newId(node.type), x: Math.min(width - 35, node.x + 55), y: Math.min(height - 35, node.y + 35), bondsUsed: 0 });
+    graph.nodes.push(copy);
+    selectedNodeId = copy.id;
+    invalidateAnalysis();
+    renderGraph();
+  }
+  function clearCanvas(reset) {
+    graph = { nodes: [], edges: [] };
+    selectedNodeId = null;
+    connectFrom = null;
+    connecting = false;
+    $("connectMode").classList.remove("active");
+    invalidateAnalysis();
+    renderGraph();
+    if (reset) $("analysisStatus").textContent = "画布与连接工具已重置";
+  }
+  async function analyze() {
+    analyzedMolecule = null;
+    $("saveMolecule").disabled = true;
+    $("retryAnalysis").hidden = true;
+    try {
+      const graphCheck = G.validateGraph(graph);
+      if (!graphCheck.valid) throw new Error(graphCheck.error);
+      const formula = G.graphToFormula(graph);
+      const mass = G.calcMolarMass(formula);
+      if (!G.isOrganicFormula(formula)) throw new Error("结构不是含碳有机物");
+      if (mass === null || mass > 1000) throw new Error("相对分子质量必须不超过 1000");
+      const fragments = Array.from(new Set(graph.nodes.filter(function (node) { return node.type === "group"; }).map(function (node) { return node.groupId; })));
+      const smiles = G.graphToSmiles(graph);
+      const candidate = {
+        id: "assembly-preview", systematicName: "", formula: formula, molarMass: mass,
+        smiles: smiles, condensedFormula: formula, skeletalSvg: "", displayModeFallback: "condensed",
+        graph: G.deepClone(graph), buildMethod: "assemble", isomerGroupId: "isomer-" + formula,
+        isOrganic: true, fragments: fragments, functionalGroups: [], properties: {},
+        favorite: false, createdAt: Date.now(), sourceStage: 0
+      };
+      $("analysisStatus").textContent = "性质分析中…";
+      $("analysisStatus").className = "status-text pending";
+      $("analyzeGraph").disabled = true;
+      $("saveMolecule").disabled = true;
+      analyzedMolecule = await G.inferMolecule(candidate, fragments);
+      const moleculeCheck = G.validateMolecule(analyzedMolecule);
+      if (!moleculeCheck.valid) throw new Error(moleculeCheck.error);
+      const slot = G.StorageAdapter.getActiveSlot();
+      if (!G.validateUniqueName(slot, analyzedMolecule.systematicName)) throw new Error("分子库中已存在同名分子");
+      $("analysisStatus").textContent = "分析完成，可保存";
+      $("analysisStatus").className = "status-text success";
+      G.renderPropertyPanel(analyzedMolecule, $("previewContent"));
+      $("saveMolecule").disabled = false;
+    } catch (error) {
+      analyzedMolecule = null;
+      $("analysisStatus").textContent = "分析失败：" + error.message;
+      $("analysisStatus").className = "status-text error";
+      $("retryAnalysis").hidden = false;
+      $("previewContent").innerHTML = '<p class="warning-text">' + G.escapeHtml(error.message) + '</p>';
+    } finally { $("analyzeGraph").disabled = false; }
+  }
+  function save() {
+    if (!analyzedMolecule || $("saveMolecule").disabled) return;
+    try {
+      G.saveMolecule(analyzedMolecule);
+      G.restoreFixedInventory();
+      analyzedMolecule = null;
+      $("saveMolecule").disabled = true;
+      $("analysisStatus").textContent = "分子已保存，固定库存已恢复";
+      $("analysisStatus").className = "status-text success";
+      G.toast("分子已保存到分子库");
+    } catch (error) { G.toast(error.message, "error"); }
+  }
+
+  renderTools();
+  renderGraph();
+  showMode();
+  $("assemblyCanvas").addEventListener("dragover", function (event) { event.preventDefault(); });
+  $("assemblyCanvas").addEventListener("drop", function (event) {
+    event.preventDefault();
+    try {
+      const block = JSON.parse(event.dataTransfer.getData("application/x-chemgame-block"));
+      const point = blockCoordinates(event);
+      addBlock(block.type, block.id, point.x, point.y);
+    } catch (error) { G.toast("无法读取积木：" + error.message, "error"); }
+  });
+  window.addEventListener("pointermove", function (event) {
+    if (!dragging || event.pointerId !== dragging.pointerId) return;
+    const point = blockCoordinates(event);
+    dragging.moved = true;
+    dragging.node.x = Math.max(30, Math.min(width - 30, point.x));
+    dragging.node.y = Math.max(30, Math.min(height - 30, point.y));
+    renderGraph();
+  });
+  window.addEventListener("pointerup", function (event) {
+    if (!dragging || event.pointerId !== dragging.pointerId) return;
+    const moved = dragging.moved;
+    dragging = null;
+    if (moved) invalidateAnalysis();
+    renderGraph();
+  });
+  $("connectMode").addEventListener("click", function () {
+    connecting = !connecting;
+    connectFrom = null;
+    $("connectMode").classList.toggle("active", connecting);
+    setStatus(connecting ? "选择第一个连接点" : "连接工具已关闭");
+  });
+  $("deleteSelected").addEventListener("click", deleteSelected);
+  $("duplicateSelected").addEventListener("click", duplicateSelected);
+  $("clearCanvas").addEventListener("click", function () { clearCanvas(false); });
+  $("resetCanvas").addEventListener("click", function () { clearCanvas(true); });
+  $("analyzeGraph").addEventListener("click", analyze);
+  $("retryAnalysis").addEventListener("click", analyze);
+  $("saveMolecule").addEventListener("click", save);
+  $("modeButton").addEventListener("click", function () {
+    const modes = ["skeletal", "condensed", "formula"];
+    G.MoleculeDisplay.setMode(modes[(modes.indexOf(G.MoleculeDisplay.getMode()) + 1) % modes.length]);
+  });
+  G.MoleculeDisplay.onModeChange(function () {
+    showMode();
+    if (analyzedMolecule) G.renderPropertyPanel(analyzedMolecule, $("previewContent"));
+  });
+  window.addEventListener("keydown", function (event) {
+    if ((event.key === "Delete" || event.key === "Backspace") && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) deleteSelected();
+    if (event.key === "Escape" && connecting) {
+      connecting = false; connectFrom = null; $("connectMode").classList.remove("active"); renderGraph();
+    }
+  });
+  window.addEventListener("chemgame:updated", function () { showMode(); renderTools(); });
+}());
