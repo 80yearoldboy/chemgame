@@ -1,4 +1,3 @@
-/* fight.js — 完整版 */
 (function () {
   "use strict";
   const G = window.ChemGame;
@@ -15,6 +14,7 @@
   let running = false, finished = false, animationId = 0, startTime = 0, lastFrame = 0, lastTemperatureAt = 0;
   let timeLeft = 180, temperature = 25, lootMolecule = null, lastHudAt = 0;
   let thermalCheckRunning = false, randomLoading = false, randomRequestSeq = 0;
+  let equationHistory = [];
   const cooldowns = [{}, {}], toolCooldowns = [{}, {}], reactionBusy = [false, false], pendingHits = [[], []], pressed = new Set();
   const tokenSignature = ["", ""];
 
@@ -28,6 +28,57 @@
   }
   function ammoById(id) { return G.getAmmunition().find(function (ammo) { return ammo.id === id; }) || null; }
   function clamp(value, min, max) { return Math.max(min, Math.min(max, value)); }
+
+  /* ===== 实时方程式 HUD ===== */
+  function ensureEquationHud() {
+    let box = $("reactionEquation");
+    if (!box) {
+      box = document.createElement("div");
+      box.id = "reactionEquation";
+      box.className = "reaction-equation-hud";
+      const host = $("arenaSection") || document.body;
+      host.insertBefore(box, host.firstChild);
+    }
+    return box;
+  }
+  function pushEquation(html, kind) {
+    equationHistory.unshift({ html: html, kind: kind || "info" });
+    equationHistory = equationHistory.slice(0, 5);
+    const box = ensureEquationHud();
+    box.innerHTML = '<div class="equation-title">实时反应方程式</div>' +
+      equationHistory.map(function (item) {
+        return '<div class="equation-line ' + item.kind + '">' + item.html + '</div>';
+      }).join("");
+  }
+  function moleculeEqLabel(m) {
+    if (!m) return "未知分子";
+    return G.escapeHtml(m.systematicName || m.formula || "未知") +
+      (m.formula ? ' <small>(' + G.escapeHtml(m.formula) + ')</small>' : "");
+  }
+  function productEqLabel(p) {
+    if (!p) return "产物";
+    return G.escapeHtml(p.systematicName || p.formula || "产物") +
+      (p.formula ? ' <small>(' + G.escapeHtml(p.formula) + ')</small>' : "") +
+      (p.isRadical ? ' <em>自由基</em>' : "");
+  }
+  function pushReactionEquation(target, projectile, result, temp, extra) {
+    const left = moleculeEqLabel(target && target.molecule) +
+      ' <b>+</b> ' + G.escapeHtml(projectile && (projectile.name || projectile.formula || "弹丸")) +
+      (projectile && projectile.formula ? ' <small>(' + G.escapeHtml(projectile.formula) + ')</small>' : "");
+    const cond = ' --[ ' + Math.round(temp) + '°C' + (extra ? ' ' + G.escapeHtml(extra) : '') + ' ]→ ';
+    if (result && result.feasible) {
+      const products = (result.products || []).map(productEqLabel).join(' <b>+</b> ') || '无稳定产物';
+      pushEquation(left + cond + products, "feasible");
+    } else {
+      pushEquation(left + cond + '✕ 不反应（' + G.escapeHtml((result && result.reason) || "条件不足") + '）', "infeasible");
+    }
+  }
+  function pushPyrolysisEquation(molecule, products, temp, extra) {
+    const left = moleculeEqLabel(molecule);
+    const cond = ' --[ ' + Math.round(temp) + '°C 热裂解' + (extra ? ' ' + G.escapeHtml(extra) : '') + ' ]→ ';
+    const list = (products || []).map(productEqLabel).join(' <b>+</b> ');
+    pushEquation(left + cond + (list || '无机化'), "pyrolysis");
+  }
 
   function validForStage(molecule, stage) {
     if (!molecule || !molecule.isOrganic || G.calcMolarMass(molecule.formula) > 1000) return false;
@@ -89,7 +140,7 @@
       $("stageHint").textContent = "随机挑战（" + source + "）：" +
         selectedStage.enemyMolecule.systematicName + " · " + selectedStage.enemyMolecule.formula +
         " · " + Number(selectedStage.enemyMolecule.molarMass).toFixed(2) + " g/mol；奖励 " +
-        selectedStage.reward + " ◈。可重新选择随机挑战刷新对手。";
+        selectedStage.reward + " ◈。";
       showMode();
     });
   }
@@ -209,6 +260,9 @@
     cooldowns[0] = {}; cooldowns[1] = {}; toolCooldowns[0] = {}; toolCooldowns[1] = {};
     reactionBusy[0] = false; reactionBusy[1] = false; pendingHits[0] = []; pendingHits[1] = [];
     tokenSignature[0] = ""; tokenSignature[1] = "";
+    equationHistory = [];
+    const box = ensureEquationHud();
+    box.innerHTML = '<div class="equation-title">实时反应方程式</div><div class="equation-line info">等待反应…</div>';
     finished = false; running = true; timeLeft = 180; temperature = 25; thermalCheckRunning = false;
     startTime = performance.now(); lastFrame = startTime; lastTemperatureAt = startTime + 180000;
     lastHudAt = 0; pressed.clear();
@@ -310,12 +364,19 @@
     renderCombatHud();
   }
 
-  function pickLargestOrganic(products) {
-    if (typeof G.getMaxOrganicProduct === "function") return G.getMaxOrganicProduct(products);
+  function pickLargestOrganic(products, targetMolecule) {
+    const maxCarbon = targetMolecule && targetMolecule.formula
+      ? ((G.parseFormula(targetMolecule.formula) || {}).C || 0)
+      : Infinity;
+    if (typeof G.getMaxOrganicProduct === "function") {
+      return G.getMaxOrganicProduct(products, { maxCarbon: maxCarbon });
+    }
     const organic = (Array.isArray(products) ? products : []).filter(function (p) {
       if (!p || p.isRadical === true) return false;
       const mass = G.calcMolarMass(p.formula);
       if (mass === null || mass > 1000) return false;
+      const c = ((G.parseFormula(p.formula) || {}).C || 0);
+      if (c > maxCarbon) return false;
       return G.isOrganicFormula(p.formula) && p.isOrganic !== false;
     }).map(function (p) { return Object.assign({}, p, { molarMass: G.calcMolarMass(p.formula) }); });
     organic.sort(function (a, b) { return b.molarMass - a.molarMass; });
@@ -346,13 +407,15 @@
       }
       if (!result || !result.feasible) {
         $("battleStatus").textContent = label + " 未发生热裂解：" + (result && result.reason || "条件不足");
+        pushPyrolysisEquation(fighter.molecule, [], temperature, "未裂解");
         if (autoTrigger) fighter.thermalShieldUntil = performance.now() + 1500;
         return { inorganic: false, replaced: false, feasible: false };
       }
       (result.products || []).filter(function (product) { return product && product.isRadical; }).forEach(function (product) {
         spawnRadical(product, fighter.x, fighter.y, effectFromFormula(product.formula), "热裂解产物", fighter.side);
       });
-      const largest = pickLargestOrganic(result.products);
+      pushPyrolysisEquation(fighter.molecule, result.products, temperature);
+      const largest = pickLargestOrganic(result.products, fighter.molecule);
       if (largest.failed || !largest.product) {
         $("battleStatus").textContent = label + " 热裂解后变为无机物";
         return { inorganic: true, replaced: false, feasible: true };
@@ -360,7 +423,6 @@
       await replaceWithProduct(fighter, largest.product);
       if (!running || finished) return null;
       const after = performance.now();
-      // 不重置温度，只加裂解保护套
       fighter.thermalShieldUntil = after + PYROLYSIS_SHIELD_MS;
       tokenSignature[fighter.side] = "";
       $("battleStatus").textContent = label + " 热裂解生成：" + fighter.molecule.systematicName + "（获得 " + (PYROLYSIS_SHIELD_MS / 1000) + " 秒裂解保护套）";
@@ -414,6 +476,7 @@
     if (tool.type === "temperature") {
       temperature = clamp(temperature + tool.delta, -196, 1200);
       $("battleStatus").textContent = tool.name + "：环境温度 " + Math.round(temperature) + "°C";
+      pushEquation('环境条件 --[ ' + G.escapeHtml(tool.name) + ' ]→ 温度调整为 ' + Math.round(temperature) + '°C', "info");
       renderCombatHud();
       checkThermalDecomposition(performance.now());
       return;
@@ -422,6 +485,7 @@
       actor.effects.unshift(tool.name + "（" + Math.round(tool.duration / 1000) + " 秒）");
       actor.effects.length = Math.min(actor.effects.length, 4);
       $("battleStatus").textContent = tool.name + "已生效";
+      pushEquation('保护气 --[ ' + G.escapeHtml(tool.name) + ' ]→ 生成 ' + Math.round(tool.duration / 1000) + ' 秒护盾', "info");
     } else if (tool.type === "pyrolysis") {
       if (temperature < 100) { G.toast("热裂解需要至少 100°C", "error"); $("battleStatus").textContent = "热裂解需要至少 100°C"; }
       else performPyrolysis(actor, "热裂解反应器", false).then(function (res) {
@@ -456,6 +520,7 @@
       };
       const result = await G.judgeReaction(target.molecule, ammo, temperature, conditions);
       if (!running || finished) return;
+      pushReactionEquation(target, ammo, result, temperature, bullet.fromFreeRadical ? "游离自由基接触" : "");
       if (result.feasible) {
         result.products.filter(function (product) { return product.isRadical; }).forEach(function (product) {
           spawnRadical(product, target.x, target.y, effectFromFormula(product.formula), "反应产物", target.side);
@@ -487,7 +552,6 @@
     }
   }
 
-  // 游离自由基接触：触发效果 + 反应判定；实体不消失、count 不减少
   function activateFreeRadicalContacts(now) {
     radicals.forEach(function (radical) {
       [player, enemy].forEach(function (fighter) {

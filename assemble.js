@@ -250,10 +250,11 @@
       if (!G.isOrganicFormula(formula)) throw new Error("结构不是含碳有机物");
       if (mass === null || mass > 1000) throw new Error("相对分子质量必须不超过 1000");
       const fragments = Array.from(new Set(graph.nodes.filter(function (node) { return node.type === "group"; }).map(function (node) { return node.groupId; })));
-      const smiles = G.graphToSmiles(graph);
+      const canonicalSmiles = G.graphToSmiles(graph);
+      const structureCode = G.graphToStructureCode(graph);
       const candidate = {
         id: "assembly-preview", systematicName: "", formula: formula, molarMass: mass,
-        smiles: smiles, condensedFormula: formula, skeletalSvg: "", displayModeFallback: "condensed",
+        smiles: canonicalSmiles,condensedFormula: formula, skeletalSvg: "", structureCode:structureCode, displayModeFallback: "condensed",
         graph: G.deepClone(graph), buildMethod: "assemble", isomerGroupId: "isomer-" + formula,
         isOrganic: true, fragments: fragments, functionalGroups: [], properties: {},
         favorite: false, createdAt: Date.now(), sourceStage: 0

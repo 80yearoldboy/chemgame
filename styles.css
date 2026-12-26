@@ -360,3 +360,30 @@ input, select { min-height: 39px; padding: 0 12px; color: var(--text); border: 1
   .build-canvas { min-height: 230px; }
   .build-controls label { width: 100%; }
 }
+.reaction-equation-hud {
+  margin: 8px 0 12px;
+  padding: 10px 14px;
+  border: 1px solid rgba(55, 220, 193, .35);
+  border-radius: 10px;
+  background: rgba(8, 20, 32, .92);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.reaction-equation-hud .equation-title {
+  font-size: 11px;
+  letter-spacing: .12em;
+  color: #62decb;
+  margin-bottom: 4px;
+}
+.reaction-equation-hud .equation-line {
+  white-space: normal;
+  word-break: break-word;
+  border-left: 3px solid transparent;
+  padding-left: 8px;
+  margin: 2px 0;
+}
+.reaction-equation-hud .equation-line.feasible { border-left-color: #34d399; color: #d1fae5; }
+.reaction-equation-hud .equation-line.infeasible { border-left-color: #fb7185; color: #fecdd3; }
+.reaction-equation-hud .equation-line.pyrolysis { border-left-color: #fb923c; color: #ffedd5; }
+.reaction-equation-hud small { opacity: .8; }
+.reaction-equation-hud em { color: #fbbf24; font-style: normal; }
