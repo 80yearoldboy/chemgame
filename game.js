@@ -437,27 +437,283 @@
     return (h >>> 0).toString(36);
   }
 
-  function heavyGraphCanonicalSignature(atoms, edges) {
+  function heavyGraphCanonicalSignature(atoms, edges, ignoreBondOrder) {
     const n = atoms.length;
     const adj = Array.from({ length: n }, function () { return []; });
     edges.forEach(function (e) {
       if (e.from < 0 || e.from >= n || e.to < 0 || e.to >= n) return;
-      adj[e.from].push({ to: e.to, order: e.order || 1 });
-      adj[e.to].push({ to: e.from, order: e.order || 1 });
+      adj[e.from].push({ to: e.to, order: ignoreBondOrder ? 1 : (e.order || 1) });
+      adj[e.to].push({ to: e.from, order: ignoreBondOrder ? 1 : (e.order || 1) });
     });
 
     let labels = atoms.map(function (a, i) {
+      // 芳香 c/n 归一化为普通 C/N，避免凯库勒式与芳香 SMILES 误判
+      const sym = String(a.symbol || "").toUpperCase();
+      if (ignoreBondOrder) {
+        return sym + ":d" + adj[i].length;
+      }
       const bo = adj[i].reduce(function (s, x) { return s + x.order; }, 0);
-      return (a.aromatic ? a.symbol.toLowerCase() : a.symbol) + ":d" + adj[i].length + ":b" + bo;
+      return sym + ":d" + adj[i].length + ":b" + bo;
     });
 
     for (let iter = 0; iter < 4; iter++) {
       labels = labels.map(function (lab, i) {
-        const nb = adj[i].map(function (x) { return labels[x.to] + "@" + x.order; }).sort();
+        const nb = adj[i].map(function (x) {
+          return labels[x.to] + (ignoreBondOrder ? "" : "@" + x.order);
+        }).sort();
         return wlHash(lab + "[" + nb.join(",") + "]");
       });
     }
     return JSON.stringify(labels.slice().sort());
+  }
+
+  function graphSummary(expanded) {
+    if (!expanded) return "无结构";
+    const atoms = expanded.atoms || [];
+    const edges = expanded.edges || [];
+    const counts = {};
+    atoms.forEach(function (a) {
+      const s = String(a.symbol || "").toUpperCase();
+      counts[s] = (counts[s] || 0) + 1;
+    });
+    const deg = atoms.map(function () { return 0; });
+    edges.forEach(function (e) {
+      if (e.from >= 0 && e.from < deg.length) deg[e.from]++;
+      if (e.to >= 0 && e.to < deg.length) deg[e.to]++;
+    });
+    const degHist = {};
+    deg.forEach(function (d) { degHist[d] = (degHist[d] || 0) + 1; });
+    return "atoms=" + atoms.length +
+      " edges=" + edges.length +
+      " elements=" + JSON.stringify(counts) +
+      " degreeHist=" + JSON.stringify(degHist);
+  }
+    function validateNameStructureLogic(name, formula, expanded) {
+    if (!name || !formula || !expanded) return { valid: true, error: "" };
+    const text = String(name).replace(/\s+/g, "");
+    const counts = parseFormula(formula) || {};
+    const atoms = expanded.atoms || [];
+    const ringParents = [
+      { re: /环己烷|环己烯|环己炔|环己二烯|环己三烯/, size: 6, label: "环己" },
+      { re: /环戊烷|环戊烯|环戊二烯/, size: 5, label: "环戊" },
+      { re: /环丁烷/, size: 4, label: "环丁" },
+      { re: /环丙烷/, size: 3, label: "环丙" },
+      { re: /苯|三嗪|吡啶|嘧啶|吡嗪|哒嗪/, size: 6, label: "六元环" }
+    ];
+    for (const parent of ringParents) {
+      if (parent.re.test(text)) {
+        const posMatches = text.match(/\d+/g) || [];
+        const maxPos = posMatches.reduce(function (m, s) { return Math.max(m, Number(s)); }, 0);
+        if (maxPos > parent.size) {
+          return {
+            valid: false,
+            error: "名称位次越界：" + name + " 的母体" + parent.label + "只有 " + parent.size + " 个环位，但出现位次 " + maxPos
+          };
+        }
+        break;
+      }
+    }
+    const azaMatch = text.match(/([一二三四五六]?)氮杂/g);
+    let azaCount = 0;
+    if (azaMatch) {
+      const map = { "": 1, "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6 };
+      azaMatch.forEach(function (m) {
+        const prefix = m.replace("氮杂", "");
+        azaCount += map[prefix] || 1;
+      });
+    }
+    if (azaCount > 6) return { valid: false, error: "名称中氮杂原子数超过六元环容量" };
+    let requiredN = azaCount;
+    if (/三氨基/.test(text)) requiredN += 3;
+    else if (/二氨基/.test(text)) requiredN += 2;
+    else if (/氨基/.test(text)) requiredN += 1;
+    if (/三氰基/.test(text)) requiredN += 3;
+    else if (/二氰基/.test(text)) requiredN += 2;
+    else if (/氰基/.test(text)) requiredN += 1;
+    if (/三硝基/.test(text)) requiredN += 3;
+    else if (/二硝基/.test(text)) requiredN += 2;
+    else if (/硝基/.test(text)) requiredN += 1;
+    if (/三甲胺/.test(text)) requiredN += 1;
+    if (requiredN > 0 && requiredN > (counts.N || 0)) {
+      return { valid: false, error: "名称需要至少 " + requiredN + " 个 N，但分子式 " + formula + " 只有 " + (counts.N || 0) + " 个" };
+    }
+    if (/环己烷/.test(text) && (counts.C || 0) > 0) {
+      const ringC = 6 - azaCount;
+      const hasCarbonSubstituent = /甲基|乙基|丙基|苯基|羧基|醛基|氰基/.test(text);
+      if (!hasCarbonSubstituent && (counts.C || 0) > ringC) {
+        return {
+          valid: false,
+          error: "名称 " + name + " 声称环上只有 " + ringC + " 个碳，但分子式有 " + counts.C + " 个碳且无含碳取代基"
+        };
+      }
+    }
+    return { valid: true, error: "" };
+  }
+    function validateCondensedComposition(condensed, expectedFormula) {
+    if (!condensed || !expectedFormula) return { valid: true, error: "" };
+    const s = String(condensed).replace(/\s+/g, "");
+    // 只有纯元素+数字的字符串才当分子式比较
+    if (!/^([A-Z][a-z]?\d*)+$/.test(s)) return { valid: true, error: "" };
+    const c1 = parseFormula(s);
+    const c2 = parseFormula(expectedFormula);
+    if (!c1 || !c2) return { valid: true, error: "" };
+    const keys = Array.from(new Set(Object.keys(c1).concat(Object.keys(c2))));
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if ((c1[k] || 0) !== (c2[k] || 0)) {
+        return { valid: false, error: condensed + " 与 " + expectedFormula + " 元素组成不一致（" + k + "）" };
+      }
+    }
+    return { valid: true, error: "" };
+  }
+
+  function estimateNameMinCarbon(name) {
+    const text = String(name || "").replace(/\s+/g, "");
+    let minC = 0;
+
+    // 母体碳数
+    const parentCarbons = [
+      [/苯|吡啶|嘧啶|吡嗪|哒嗪|三嗪/, 6],
+      [/萘/, 10],
+      [/环己|己烷|己烯|己炔|己酸|己醇|己醛|己酮|己胺/, 6],
+      [/环戊|戊烷|戊烯|戊炔|戊酸|戊醇|戊醛|戊酮|戊胺/, 5],
+      [/环丁|丁烷|丁烯|丁炔|丁酸|丁醇|丁醛|丁酮|丁胺/, 4],
+      [/环丙|丙烷|丙烯|丙炔|丙酸|丙醇|丙醛|丙酮|丙胺/, 3],
+      [/乙烷|乙烯|乙炔|乙酸|乙醇|乙醛|乙酮|乙胺/, 2],
+      [/甲烷|甲酸|甲醇|甲醛|甲胺/, 1]
+    ];
+    for (const item of parentCarbons) {
+      if (item[0].test(text)) { minC = Math.max(minC, item[1]); break; }
+    }
+
+    // 含碳取代基累加
+    const addCount = function (re, carbonPerUnit) {
+      const m = text.match(re);
+      if (!m) return;
+      let n = 1;
+      if (/^[二三四五六七八九十]/.test(m[0])) {
+        const map = { 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+        n = map[m[0][0]] || 1;
+      }
+      minC += n * carbonPerUnit;
+    };
+    addCount(/[二三四五六]?甲基/, 1);
+    addCount(/[二三四五六]?乙基/, 2);
+    addCount(/[二三四五六]?丙基/, 3);
+    addCount(/[二三四五六]?苯基/, 6);
+    addCount(/[二三四五六]?氰基/, 1);
+    addCount(/[二三四五六]?羧基/, 1);
+    addCount(/[二三四五六]?醛基/, 1);
+    addCount(/[二三四五六]?甲酯基/, 2);
+    addCount(/[二三四五六]?乙酯基/, 3);
+
+    return minC;
+  }
+
+  function validateNameStructureLogic(name, formula, expanded) {
+    if (!name || !formula || !expanded) return { valid: true, error: "" };
+    const text = String(name).replace(/\s+/g, "");
+    const counts = parseFormula(formula) || {};
+    const actualC = counts.C || 0;
+
+    // 1. 母体环大小与位次越界
+    const ringParents = [
+      { re: /环己|苯|三嗪|吡啶|嘧啶|吡嗪|哒嗪/, size: 6 },
+      { re: /环戊/, size: 5 },
+      { re: /环丁/, size: 4 },
+      { re: /环丙/, size: 3 }
+    ];
+    for (const parent of ringParents) {
+      if (parent.re.test(text)) {
+        const posMatches = text.match(/\d+/g) || [];
+        const maxPos = posMatches.reduce(function (m, s) { return Math.max(m, Number(s)); }, 0);
+        if (maxPos > parent.size) {
+          return { valid: false, error: name + " 的位次 " + maxPos + " 超过母体环容量 " + parent.size };
+        }
+        break;
+      }
+    }
+
+    // 2. 名称隐含最低碳数 <= 分子式实际碳数
+    const minC = estimateNameMinCarbon(text);
+    if (minC > 0 && actualC > 0 && actualC < minC) {
+      return { valid: false, error: name + " 至少需要 " + minC + " 个碳，但分子式 " + formula + " 只有 " + actualC + " 个碳" };
+    }
+
+    // 3. 杂原子替换数不能超过环容量
+    const azaMatch = text.match(/([一二三四五六]?)氮杂/g);
+    let azaCount = 0;
+    if (azaMatch) {
+      const map = { "": 1, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6 };
+      azaMatch.forEach(function (m) { azaCount += map[m.replace("氮杂", "")] || 1; });
+    }
+    if (azaCount > 6) return { valid: false, error: "氮杂原子数超过六元环容量" };
+    if (azaCount > 0 && azaCount > (counts.N || 0)) {
+      return { valid: false, error: name + " 需要至少 " + azaCount + " 个 N，但分子式只有 " + (counts.N || 0) + " 个" };
+    }
+
+    return { valid: true, error: "" };
+  }
+  function validateAIStructureConsistency(inputExpanded, aiResult, context) {
+    const ctx = context || {};
+    if (!inputExpanded || !inputExpanded.atoms.length || !aiResult) return;
+
+    const aiSmiles = String(aiResult.smiles || "");
+    const aiName = String(aiResult.systematicName || "");
+    const aiCondensed = String(aiResult.condensedFormula || "");
+    const aiGroups = Array.isArray(aiResult.functionalGroups) ? aiResult.functionalGroups : [];
+    const expectedFormula = String((ctx && ctx.formula) || aiResult.formula || "");
+
+    // 1. 名称与结构/分子式通用逻辑校验
+    const nameCheck = validateNameStructureLogic(aiName, expectedFormula, inputExpanded);
+    if (!nameCheck.valid) {
+      throw new Error("名称与结构/分子式矛盾：" + nameCheck.error);
+    }
+
+    // 2. 结构简式若本身是纯分子式，必须与 formula 一致
+    const condensedCheck = validateCondensedComposition(aiCondensed, expectedFormula);
+    if (!condensedCheck.valid) {
+      throw new Error("结构简式与分子式矛盾：" + condensedCheck.error);
+    }
+
+    // 3. SMILES 与输入重原子图拓扑对比
+    if (aiSmiles) {
+      const parsed = parseSmilesToGraph(aiSmiles);
+      if (!parsed || !parsed.atoms.length) {
+        throw new Error("AI 返回的 smiles 无法解析：" + aiSmiles);
+      }
+
+      const topo1 = heavyGraphCanonicalSignature(inputExpanded.atoms, inputExpanded.edges, true);
+      const topo2 = heavyGraphCanonicalSignature(parsed.atoms, parsed.edges, true);
+
+      if (topo1 !== topo2) {
+        throw new Error(
+          "SMILES 拓扑不一致：输入 " + graphSummary(inputExpanded) +
+          "，AI 输出 " + graphSummary(parsed) +
+          "。请返回与输入 canonicalSmiles 完全同构的 smiles 和名称。"
+        );
+      }
+    }
+
+    const atoms = inputExpanded.atoms, edges = inputExpanded.edges;
+    const deg = atoms.map(function () { return 0; });
+    edges.forEach(function (e) { deg[e.from]++; deg[e.to]++; });
+
+    const nIdxList = atoms.map(function (a, i) { return String(a.symbol).toUpperCase() === "N" ? i : -1; }).filter(function (i) { return i >= 0; });
+    const cIdxList = atoms.map(function (a, i) { return String(a.symbol).toUpperCase() === "C" ? i : -1; }).filter(function (i) { return i >= 0; });
+
+    const isTrimethylamine = atoms.length === 4 && nIdxList.length === 1 && cIdxList.length === 3 &&
+      deg[nIdxList[0]] === 3 && cIdxList.every(function (i) { return deg[i] === 1; }) &&
+      edges.every(function (e) { return e.order === 1; });
+
+    if (isTrimethylamine) {
+      if (!/三甲胺|N,N-二甲基甲胺/.test(aiName)) {
+        throw new Error("输入是 N(CH3)3（三甲胺），AI 名称错误：" + aiName);
+      }
+      if (aiGroups.some(function (g) { return /氨基/.test(g); })) {
+        throw new Error("三甲胺是叔胺，AI functionalGroups 不能是氨基：" + JSON.stringify(aiGroups));
+      }
+    }
   }
 
   function graphToStructureCode(graph) {
@@ -513,64 +769,116 @@
     if (!n) return "";
 
     const adj = Array.from({ length: n }, function () { return []; });
-    edges.forEach(function (e) {
+    edges.forEach(function (e, idx) {
       if (e.from < 0 || e.from >= n || e.to < 0 || e.to >= n) return;
-      adj[e.from].push({ to: e.to, order: e.order || 1 });
-      adj[e.to].push({ to: e.from, order: e.order || 1 });
+      const order = e.order || 1;
+      adj[e.from].push({ to: e.to, order: order, id: idx });
+      adj[e.to].push({ to: e.from, order: order, id: idx });
     });
 
-    let start = 0;
-    for (let i = 1; i < n; i++) {
-      if (adj[i].length > adj[start].length) start = i;
-      else if (adj[i].length === adj[start].length && atoms[i].symbol !== "C" && atoms[start].symbol === "C") start = i;
-    }
-
-    const visited = new Set();
-    const ringDigits = new Map();
-    let ringCounter = 1;
-    const edgeKey = function (a, b, o) {
-      return [Math.min(a, b), Math.max(a, b), o].join(":");
-    };
-    const bondText = function (order) {
+    function bondText(order) {
       if (order === 2) return "=";
       if (order === 3) return "#";
       return "";
-    };
-    const atomText = function (a) {
+    }
+    function atomText(a) {
       return a.aromatic ? a.symbol.toLowerCase() : a.symbol;
-    };
-
-    function dfs(u, parent, parentOrder) {
-      visited.add(u);
-      let str = (parent === -1 ? "" : bondText(parentOrder)) + atomText(atoms[u]);
-
-      const neighbors = adj[u].filter(function (x) { return x.to !== parent; });
-      neighbors.forEach(function (link) {
-        if (visited.has(link.to)) {
-          const key = edgeKey(u, link.to, link.order);
-          if (!ringDigits.has(key)) {
-            const num = ringCounter++;
-            ringDigits.set(key, num);
-            str += bondText(link.order) + (num > 9 ? "%" + num : String(num));
-          }
-        }
-      });
-
-      const unvisited = neighbors.filter(function (x) { return !visited.has(x.to); });
-      unvisited.sort(function (a, b) {
-        if (adj[a.to].length !== adj[b.to].length) return adj[a.to].length - adj[b.to].length;
-        return atomText(atoms[a.to]).localeCompare(atomText(atoms[b.to]));
-      });
-
-      unvisited.forEach(function (link, index) {
-        const sub = dfs(link.to, u, link.order);
-        if (index < unvisited.length - 1) str += "(" + sub + ")";
-        else str += sub;
-      });
-      return str;
+    }
+    function ringNumText(num) {
+      return num > 9 ? "%" + num : String(num);
     }
 
-    return dfs(start, -1, 0);
+    const compVisited = new Array(n).fill(false);
+    const parts = [];
+
+    for (let start = 0; start < n; start++) {
+      if (compVisited[start]) continue;
+
+      const comp = [];
+      const stack = [start];
+      compVisited[start] = true;
+      while (stack.length) {
+        const u = stack.pop();
+        comp.push(u);
+        adj[u].forEach(function (link) {
+          if (!compVisited[link.to]) {
+            compVisited[link.to] = true;
+            stack.push(link.to);
+          }
+        });
+      }
+
+      let root = comp[0];
+      comp.forEach(function (u) {
+        if (adj[u].length > adj[root].length) root = u;
+        else if (adj[u].length === adj[root].length &&
+                 String(atoms[u].symbol).toUpperCase() === "C" &&
+                 String(atoms[root].symbol).toUpperCase() !== "C") root = u;
+      });
+
+      const visited = new Array(n).fill(false);
+      const parent = new Array(n).fill(-1);
+      const treeEdges = new Set();
+      const backEdges = new Set();
+      const discovery = new Array(n).fill(-1);
+      let timer = 0;
+
+      function dfs(u) {
+        visited[u] = true;
+        discovery[u] = timer++;
+        adj[u].forEach(function (link) {
+          if (link.to === parent[u]) return;
+          if (!visited[link.to]) {
+            parent[link.to] = u;
+            treeEdges.add(link.id);
+            dfs(link.to);
+          } else if (!treeEdges.has(link.id)) {
+            backEdges.add(link.id);
+          }
+        });
+      }
+      dfs(root);
+
+      const ringByEdge = new Map();
+      let ringCounter = 1;
+      Array.from(backEdges).sort(function (a, b) { return a - b; }).forEach(function (eid) {
+        ringByEdge.set(eid, ringCounter++);
+      });
+
+      const atomRings = Array.from({ length: n }, function () { return []; });
+      edges.forEach(function (e, idx) {
+        if (!ringByEdge.has(idx)) return;
+        const num = ringByEdge.get(idx);
+        const order = e.order || 1;
+        const first = discovery[e.from] <= discovery[e.to] ? e.from : e.to;
+        const second = first === e.from ? e.to : e.from;
+        atomRings[first].push({ num: num, order: order });
+        atomRings[second].push({ num: num, order: 1 });
+      });
+
+      function build(u) {
+        let str = atomText(atoms[u]);
+        if (atomRings[u].length) {
+          atomRings[u].sort(function (a, b) { return a.num - b.num; }).forEach(function (r) {
+            str += bondText(r.order) + ringNumText(r.num);
+          });
+        }
+        const children = adj[u].filter(function (link) { return parent[link.to] === u; });
+        children.sort(function (a, b) {
+          if (adj[a.to].length !== adj[b.to].length) return adj[a.to].length - adj[b.to].length;
+          return a.to - b.to;
+        });
+        children.forEach(function (link, idx) {
+          const sub = bondText(link.order) + build(link.to);
+          str += idx < children.length - 1 ? "(" + sub + ")" : sub;
+        });
+        return str;
+      }
+
+      parts.push(build(root));
+    }
+
+    return parts.join(".");
   }
 
   function parseSmilesToGraph(smiles) {
@@ -593,7 +901,7 @@
       if (ch === ")") { prev = stack.pop(); i++; continue; }
       if (ch === "=") { pendingOrder = 2; i++; continue; }
       if (ch === "#") { pendingOrder = 3; i++; continue; }
-      if (ch === "-" || ch === "/" || ch === "\\") { i++; continue; }
+      if (ch === "-" || ch === "/" || ch === "\\" || ch === ":") { i++; continue; }
 
       if (ch === "%" && i + 2 < s.length) {
         const num = s.substr(i + 1, 2);
@@ -601,9 +909,12 @@
         if (rings.has(num)) {
           const open = rings.get(num);
           rings.delete(num);
-          edges.push({ from: open, to: prev, order: pendingOrder });
+          edges.push({ from: open.node, to: prev, order: pendingOrder !== 1 ? pendingOrder : open.order });
           pendingOrder = 1;
-        } else rings.set(num, prev);
+        } else {
+          rings.set(num, { node: prev, order: pendingOrder });
+          pendingOrder = 1;
+        }
         continue;
       }
       if (ch >= "0" && ch <= "9") {
@@ -612,9 +923,12 @@
         if (rings.has(num)) {
           const open = rings.get(num);
           rings.delete(num);
-          edges.push({ from: open, to: prev, order: pendingOrder });
+          edges.push({ from: open.node, to: prev, order: pendingOrder !== 1 ? pendingOrder : open.order });
           pendingOrder = 1;
-        } else rings.set(num, prev);
+        } else {
+          rings.set(num, { node: prev, order: pendingOrder });
+          pendingOrder = 1;
+        }
         continue;
       }
 
@@ -633,11 +947,7 @@
       }
 
       const two = s.slice(i, i + 2);
-      if (two === "Cl" || two === "Br") {
-        addAtom(two, false);
-        i += 2;
-        continue;
-      }
+      if (two === "Cl" || two === "Br") { addAtom(two, false); i += 2; continue; }
       if (/[A-Za-z]/.test(ch)) {
         const aromatic = /^[cnops]$/.test(ch);
         addAtom(ch.toUpperCase(), aromatic);
@@ -647,38 +957,6 @@
       i++;
     }
     return { atoms: atoms, edges: edges };
-  }
-
-  function validateAIStructureConsistency(inputExpanded, aiResult) {
-    if (!inputExpanded || !inputExpanded.atoms.length || !aiResult) return;
-
-    if (aiResult.smiles) {
-      const parsed = parseSmilesToGraph(aiResult.smiles);
-      if (parsed && parsed.atoms.length) {
-        const sig1 = heavyGraphCanonicalSignature(inputExpanded.atoms, inputExpanded.edges);
-        const sig2 = heavyGraphCanonicalSignature(parsed.atoms, parsed.edges);
-        if (sig1 !== sig2) {
-          throw new Error("AI 返回的 smiles 与输入双射结构不一致（同分异构体或结构错误）");
-        }
-      }
-    }
-    const atoms = inputExpanded.atoms, edges = inputExpanded.edges;
-    const deg = atoms.map(function () { return 0; });
-    edges.forEach(function (e) { deg[e.from]++; deg[e.to]++; });
-
-    const nIdxList = atoms.map(function (a, i) { return a.symbol === "N" ? i : -1; }).filter(function (i) { return i >= 0; });
-    const cIdxList = atoms.map(function (a, i) { return a.symbol === "C" ? i : -1; }).filter(function (i) { return i >= 0; });
-
-    const isTrimethylamine = atoms.length === 4 && nIdxList.length === 1 && cIdxList.length === 3 &&
-      deg[nIdxList[0]] === 3 && cIdxList.every(function (i) { return deg[i] === 1; }) &&
-      edges.every(function (e) { return e.order === 1; });
-
-    if (isTrimethylamine) {
-      if (!/三甲胺/.test(aiResult.systematicName) && !/N\(CH3\)3|N\(C\)|CN\(C\)C/.test(aiResult.condensedFormula)) {
-        throw new Error("输入双射结构是 N(CH3)3（三甲胺），AI 错误命名/结构简式：" +
-          aiResult.systematicName + " / " + aiResult.condensedFormula);
-      }
-    }
   }
   function graphTopology(graph) {
     if (!graph || !Array.isArray(graph.nodes) || !graph.nodes.length) return null;
@@ -916,7 +1194,7 @@
     if (/C-O-C|COC|CCOC|COCC/.test(clean) || groupIds.has("ether")) add("醚键");
     if (/\bF\b|F|Cl|Br|I/.test(clean) && !/HCl|HBr|HF|HI/.test(clean) && /CH\d*[FClBrI]|[FClBrI]/.test(clean)) add("卤代");
     if (graph && Array.isArray(graph.nodes)) {
-        graph.nodes.forEach(function (node) {
+      graph.nodes.forEach(function (node) {
         if (node.type === "atom" && node.symbol === "N") {
           const used = graph.edges.reduce(function (sum, edge) {
             if (edge.from !== node.id && edge.to !== node.id) return sum;
@@ -932,7 +1210,7 @@
           const hasMultiple = neighbors.some(function (n) {
             return graph.edges.some(function (edge) {
               const touches = (edge.from === node.id && edge.to === n.id) ||
-                              (edge.to === node.id && edge.from === n.id);
+                (edge.to === node.id && edge.from === n.id);
               return touches && edge.type !== "single";
             });
           });
@@ -1309,10 +1587,10 @@
     if (has(/酚羟基/)) { props.acidity += 4; props.toxicity += 2; props.decompositionTemperature = Math.min(props.decompositionTemperature, 380); }
     if (has(/醛基/)) { props.oxidizability += 5; props.reducibility += 4; props.flammability += 2; props.toxicity += 2; props.stability -= 1; props.decompositionTemperature = Math.min(props.decompositionTemperature, 270); }
     if (has(/酮|羰基/)) { props.oxidizability += 3; props.reducibility += 3; props.flammability += 2; props.decompositionTemperature = Math.min(props.decompositionTemperature, 300); }
-    if (has(/氨基/)) {props.basicity = Math.max(props.basicity, 7);props.toxicity += 2;props.decompositionTemperature = Math.min(props.decompositionTemperature, 310);}
-    if (has(/仲胺基/)) {props.basicity = Math.max(props.basicity, 7);props.toxicity += 2;props.decompositionTemperature = Math.min(props.decompositionTemperature, 300);}
-    if (has(/叔胺基/)) {props.basicity = Math.max(props.basicity, 8);props.toxicity += 2;props.flammability += 3;props.decompositionTemperature = Math.min(props.decompositionTemperature, 280);}
-    if (has(/季铵基/)) {props.basicity = Math.max(props.basicity, 6);props.toxicity += 1;props.decompositionTemperature = Math.min(props.decompositionTemperature, 250);}
+    if (has(/氨基/)) { props.basicity = Math.max(props.basicity, 7); props.toxicity += 2; props.decompositionTemperature = Math.min(props.decompositionTemperature, 310); }
+    if (has(/仲胺基/)) { props.basicity = Math.max(props.basicity, 7); props.toxicity += 2; props.decompositionTemperature = Math.min(props.decompositionTemperature, 300); }
+    if (has(/叔胺基/)) { props.basicity = Math.max(props.basicity, 8); props.toxicity += 2; props.flammability += 3; props.decompositionTemperature = Math.min(props.decompositionTemperature, 280); }
+    if (has(/季铵基/)) { props.basicity = Math.max(props.basicity, 6); props.toxicity += 1; props.decompositionTemperature = Math.min(props.decompositionTemperature, 250); }
     if (has(/硝基/)) { props.oxidizability += 7; props.toxicity += 4; props.corrosiveness += 2; props.stability -= 1; props.decompositionTemperature = Math.min(props.decompositionTemperature, 240); }
     if (has(/巯基/)) { props.acidity += 2; props.toxicity += 3; props.flammability += 3; props.decompositionTemperature = Math.min(props.decompositionTemperature, 250); }
     if (has(/氰基/)) { props.toxicity += 5; props.stability += 2; props.decompositionTemperature = Math.min(props.decompositionTemperature, 400); }
@@ -1755,34 +2033,40 @@
         if (typeof content !== "string") {
           throw new Error("智谱 API 响应缺少 JSON 内容");
         }
-
         const parsed = parseAIJson(content);
-        const normalized = opts.normalize ? opts.normalize(parsed) : parsed;
-
-        if (opts.validate && !opts.validate(normalized)) {
-          throw new Error("AI 返回数据不符合约定结构");
+        let normalized = parsed;
+        try {
+          normalized = opts.normalize ? opts.normalize(parsed) : parsed;
+          if (opts.validate && !opts.validate(normalized)) {
+            throw new Error("AI 返回数据不符合约定结构；normalized=" + JSON.stringify(normalized).slice(0, 500));
+          }
+        } catch (normErr) {
+          normErr.aiRawText = content;
+          normErr.aiParsed = parsed;
+          normErr.aiNormalized = normalized;
+          throw normErr;
         }
-
         return normalized;
       } catch (error) {
         lastError = error.name === "AbortError"
           ? new Error("智谱请求超时（15 秒）")
           : (error instanceof Error ? error : new Error(String(error)));
-
+        if (error && error.aiRawText) {
+          lastError.aiRawText = error.aiRawText;
+          lastError.aiParsed = error.aiParsed;
+          lastError.aiNormalized = error.aiNormalized;
+        }
         if (lastError.isLocalFallback) throw lastError;
-
-        console.error("[ChemGame AI] 调用失败", {
-          task: task,
-          attempt: attempt + 1,
-          message: lastError.message
-        });
-
+        console.error(
+          "[ChemGame AI] 调用失败 task=" + task +
+          " attempt=" + (attempt + 1) +
+          " message=" + lastError.message +
+          "\nAI raw text=", lastError.aiRawText || "(无)" +
+          "\nAI normalized=", lastError.aiNormalized || lastError.aiParsed || "(无)"
+        );
         if (attempt === 0) continue;
-      } finally {
-        clearTimeout(timer);
       }
     }
-
     throw lastError;
   }
 
@@ -1836,7 +2120,6 @@
     }
     const consistency = validateNameFormulaConsistency(finalName, expectedFormula, smiles);
     if (!consistency.valid) throw new Error(consistency.error);
-
     return {
       valid: true,
       systematicName: finalName,
@@ -1909,7 +2192,11 @@
         ].join("\n"),
         normalize: function (response) {
           const normalized = normalizeInferredMolecule(response, molecule.formula);
-          validateAIStructureConsistency(expanded, normalized);
+          validateAIStructureConsistency(expanded, normalized, {
+            structureCode: structureCode,
+            canonicalSmiles: canonicalSmiles,
+            formula:molecule.formula
+          });
           return normalized;
         },
         validate: function (r) {
@@ -1947,8 +2234,19 @@
       analysisCache.set(cacheKey, deepClone(inferred));
       return Object.assign({}, molecule, inferred);
     } catch (err) {
+      const rawMsg = err && err.message ? err.message : String(err);
+      console.error(
+        "[ChemGame AI] infer_molecule 校验/调用失败，回退本地引擎\n" +
+        "错误: " + rawMsg +
+        "\n输入 formula=" + molecule.formula +
+        "\n输入 structureCode=" + structureCode +
+        "\n输入 canonicalSmiles=" + canonicalSmiles +
+        "\nAI 原始对象=", err && err.aiNormalized ? err.aiNormalized : null,
+        "\nAI 原始文本=", err && err.aiRawText ? err.aiRawText : null
+      );
+      toast("AI分析失败，已用本地引擎：" + rawMsg.split("\n")[0], "error");
       const local = localInferMolecule(molecule, resolvedFragmentIds);
-      local.properties.notes = (local.properties.notes || "") + "（AI不可用/结构校验失败，已由本地化学引擎回退）";
+      local.properties.notes = (local.properties.notes || "") + "（AI失败：" + rawMsg.slice(0, 120) + "）";
       analysisCache.set(cacheKey, deepClone(local));
       return Object.assign({}, molecule, local);
     }
@@ -2565,9 +2863,9 @@
     isGroupOwned: isGroupOwned, isToolOwned: isToolOwned, getFragments: getFragments,
     getAmmunition: getAmmunition, matchLocalGroups: matchLocalGroups, DataImporters: window.ChemDataImporters,
     parseFormula: parseFormula, calcMolarMass: calcMolarMass, isOrganicFormula: isOrganicFormula,
-    validateGraph: validateGraph, graphToFormula: graphToFormula,expandGraphToHeavyAtoms: expandGraphToHeavyAtoms,
-    graphToStructureCode: graphToStructureCode,parseSmilesToGraph: parseSmilesToGraph,
-    validateAIStructureConsistency: validateAIStructureConsistency,graphToSmiles: graphToSmiles,
+    validateGraph: validateGraph, graphToFormula: graphToFormula, expandGraphToHeavyAtoms: expandGraphToHeavyAtoms,
+    graphToStructureCode: graphToStructureCode, parseSmilesToGraph: parseSmilesToGraph,
+    validateAIStructureConsistency: validateAIStructureConsistency, graphToSmiles: graphToSmiles,
     renderPropertyPanel: renderPropertyPanel, validateMolecule: validateMolecule,
     getMaxStableProduct: getMaxStableProduct, getMaxOrganicProduct: getMaxOrganicProduct,
     validateUniqueName: validateUniqueName, sanitizeSkeletalSvg: sanitizeSkeletalSvg,
