@@ -259,7 +259,7 @@
         isOrganic: true, fragments: fragments, functionalGroups: [], properties: {},
         favorite: false, createdAt: Date.now(), sourceStage: 0
       };
-      $("analysisStatus").textContent = "性质分析中…";
+      $("analysisStatus").textContent = "性质分析中…（可能需要一些时间，请耐心等待）";
       $("analysisStatus").className = "status-text pending";
       $("analyzeGraph").disabled = true;
       $("saveMolecule").disabled = true;

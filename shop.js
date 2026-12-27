@@ -27,16 +27,32 @@
       return group.source !== "builtin" && group.onSale &&
         !G.getFragments().some(function (fragment) { return fragment.id === group.id; });
     }));
+    const maxCopies = G.MAX_GROUP_COPIES || 6;
     $("fragmentShop").innerHTML = items.map(function (fragment) {
-      const owned = G.isGroupOwned(fragment.id);
+      const count = Number(slot.fixedInventory.groups[fragment.id]) || 0;
       const usable = G.GROUP_TEMPLATES.some(function (template) { return template.id === fragment.id; });
-      return '<article class="shop-card"><div class="shop-card-head"><span class="item-icon">✣</span><span class="price">' + fragment.price + ' ◈</span></div>' +
+      const isFree = (G.FREE_ATOM_GROUPS || []).indexOf(fragment.id) !== -1;
+      const price = Number(fragment.price) || 0;
+      const canBuy = usable && !isFree && count < maxCopies && slot.currency >= price;
+
+      let statusText = "";
+      if (isFree) statusText = "免费 · 无限";
+      else if (count > 0) statusText = "固定库存 ×" + count + "/" + maxCopies;
+      else statusText = "未拥有";
+
+      let buttonText = "购买";
+      if (!usable) buttonText = "模板待审核";
+      else if (isFree) buttonText = "免费无限";
+      else if (count >= maxCopies) buttonText = "已达上限 ×" + maxCopies;
+      else if (count > 0) buttonText = "追加库存 +1 · " + price + " ◈";
+      else buttonText = "购买 · " + price + " ◈";
+
+      return '<article class="shop-card"><div class="shop-card-head"><span class="item-icon">✣</span><span class="price">' + price + ' ◈</span></div>' +
         '<h3>' + G.escapeHtml(fragment.name) + '</h3><p class="formula-line">' + G.escapeHtml(fragment.formulaContribution) + ' · ' + G.escapeHtml(fragment.category) + '</p>' +
         '<small class="source-badge">' + (sourceNames[fragment.source || "builtin"] || "外部导入") + '</small>' +
-        '<small class="muted">' + (owned ? "已永久解锁" : "未拥有") +
-        (usable ? "" : " · 模板待审核，当前不可组装") + '</small>' +
+        '<small class="muted">' + statusText + '</small>' +
         '<button class="button full-width" data-buy-fragment="' + G.escapeHtml(fragment.id) + '"' +
-        (owned ? " disabled" : "") + '>' + (owned ? "已拥有" : "购买") + '</button></article>';
+        (canBuy ? "" : " disabled") + '>' + buttonText + '</button></article>';
     }).join("");
   }
   function renderAmmo(slot) {
@@ -72,7 +88,12 @@
   }
   function renderInventory(slot) {
     const fragments = G.getFunctionalGroups().filter(function (item) { return G.isGroupOwned(item.id); })
-      .map(function (item) { return '<div><span>' + G.escapeHtml(item.name) + '</span><b>已解锁</b></div>'; }).join("");
+      .map(function (item) {
+        const count = Number(slot.fixedInventory.groups[item.id]) || 0;
+        const isFree = (G.FREE_ATOM_GROUPS || []).indexOf(item.id) !== -1;
+        return '<div><span>' + G.escapeHtml(item.name) + '</span><b>' +
+          (isFree ? "免费 ∞" : "×" + count) + '</b></div>';
+      }).join("");
     const ammo = G.getAmmunition().filter(function (item) { return (slot.ammoInventory[item.id] || 0) > 0; })
       .map(function (item) { return '<div><span>' + G.escapeHtml(item.name) + '</span><b>×' + slot.ammoInventory[item.id] + '</b></div>'; }).join("");
     const tools = G.getTools().filter(function (item) { return Number(slot.toolInventory[item.id]) > 0; })
@@ -130,7 +151,9 @@
     const item = G.getFragments().find(function (fragment) { return fragment.id === id; });
     if (!item) throw new Error("找不到该碎片商品");
     G.purchaseGroup(id);
-    G.toast("已购买并永久解锁 " + item.name);
+    const slot = currentSlot();
+    const count = Number(slot.fixedInventory.groups[id]) || 0;
+    G.toast("已购买 " + item.name + "，固定库存 ×" + count);
   }
   function buyTool(id) {
     const tool = G.getTools().find(function (item) { return item.id === id; });
@@ -199,15 +222,21 @@
   });
   $("randomPack").addEventListener("click", function () {
     try {
+      const maxCopies = G.MAX_GROUP_COPIES || 6;
       G.StorageAdapter.updateSlot(null, function (slot) {
         if (slot.currency < 90) throw new Error("货币不足");
         slot.currency -= 90;
-        const pool = G.getFragments().filter(function (fragment) { return !G.isGroupOwned(fragment.id); });
-        if (!pool.length) throw new Error("所有可购买的官能团积木都已解锁");
+        const pool = G.getFragments().filter(function (fragment) {
+          const count = Number(slot.fixedInventory.groups[fragment.id]) || 0;
+          const isFree = (G.FREE_ATOM_GROUPS || []).indexOf(fragment.id) !== -1;
+          return !isFree && count < maxCopies && G.GROUP_TEMPLATES.some(function (t) { return t.id === fragment.id; });
+        });
+        if (!pool.length) throw new Error("所有可购买官能团的固定库存都已达上限");
         for (let i = 0; i < 3 && pool.length; i++) {
           const item = pool.splice(Math.floor(Math.random() * pool.length), 1)[0];
-          slot.fixedInventory.groups[item.id] = 1;
-          slot.inventory.groups[item.id] = 1;
+          const next = (Number(slot.fixedInventory.groups[item.id]) || 0) + 1;
+          slot.fixedInventory.groups[item.id] = next;
+          slot.inventory.groups[item.id] = next;
         }
       });
       G.toast("随机碎片包已加入固定库存");
