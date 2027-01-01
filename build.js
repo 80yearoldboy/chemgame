@@ -245,7 +245,7 @@
       }).map(function (node) { return node.groupId; })));
       const candidate = {
         id: "build-preview", systematicName: "", formula: formula, molarMass: mass,
-        smiles: G.graphToSmiles(graph), condensedFormula: formula, skeletalSvg: "",
+        smiles: G.graphToSmiles(graph), condensedFormula: "", skeletalSvg: "",
         displayModeFallback: "condensed", graph: G.deepClone(graph), buildMethod: "assemble",
         isomerGroupId: "isomer-" + formula, isOrganic: true, fragments: fragments,
         functionalGroups: [], properties: {}, favorite: false, createdAt: Date.now(), sourceStage: 0

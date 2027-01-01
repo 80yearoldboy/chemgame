@@ -38,8 +38,12 @@
     const props = molecule.properties || {};
     return '<article class="molecule-card' + (active ? " active" : "") + '">' + G.MoleculeDisplay.render(molecule) +
       '<div class="molecule-info"><div class="molecule-title"><h3>' + G.escapeHtml(molecule.systematicName) +
-      '</h3><span>' + Number(molecule.molarMass || 0).toFixed(2) + ' g/mol</span></div><p class="formula-line">' +
-      G.escapeHtml(molecule.formula) + ' <span>·</span> ' + G.escapeHtml((molecule.functionalGroups || []).join("、")) +
+      '</h3><span>' + Number(molecule.molarMass || 0).toFixed(2) + ' g/mol</span></div>' +
+      (molecule.iupacName
+        ? '<p class="iupac-line">IUPAC: ' + G.escapeHtml(molecule.iupacName) + '</p>'
+        : "") +
+      '<p class="formula-line">' + G.escapeHtml(molecule.formula) + ' <span>·</span> ' +
+      G.escapeHtml((molecule.functionalGroups || []).join("、")) +
       '</p><div class="property-chips"><span>酸性 ' + (props.acidity || 0) +
       '</span><span>稳定 ' + (props.stability || 0) + '</span><span>分解 ' +
       (props.decompositionTemperature || 0) + '°C</span></div></div></article>';

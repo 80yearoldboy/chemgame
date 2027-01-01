@@ -86,6 +86,11 @@ h3 { font-size: 16px; }
 .quantity-control button { width: 27px; height: 27px; color: var(--mint); border: 1px solid var(--border); border-radius: 7px; background: #132536; cursor: pointer; }
 .quantity-control button:disabled { opacity: .35; cursor: not-allowed; }
 .assembly-actions { margin-top: 18px; }
+.ocl-editor-panel { padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: #f7fafc; }
+.ocl-editor-host { width: 100%; height: 100vh; min-height: 600px; margin-bottom: calc(25vh + 40px); overflow: visible !important; border-radius: 7px; background: #fff; }
+.ocl-editor-host > div { width: 100%; height: 100%; }
+.ocl-editor-panel > p { margin: 10px 4px 2px; font-size: 11px; }
+.assembly-center > .section-heading { align-items: flex-start; }
 .status-text { font-size: 12px; color: var(--muted); }
 .status-text.pending { color: var(--amber); }
 .status-text.success { color: var(--mint); }
@@ -157,7 +162,7 @@ input, select { min-height: 39px; padding: 0 12px; color: var(--text); border: 1
 .prep-grid { display: grid; grid-template-columns: 1fr 1fr 1.1fr; align-items: start; gap: 14px; }
 .prep-grid label { display: grid; gap: 8px; color: var(--muted); font-size: 12px; }
 .selected-molecule { min-height: 110px; padding: 8px; border: 1px solid var(--border); border-radius: 10px; display: grid; grid-template-columns: 130px 1fr; align-items: center; gap: 6px 12px; }
-.selected-molecule .molecule-graphic { grid-row: span 2; height: 85px; }
+.selected-molecule .molecule-graphic { grid-row: span 2; height: 130px; }
 .selected-molecule strong, .selected-molecule small { display: block; }
 .warning-banner { margin-top: 15px; padding: 12px; border: 1px solid rgba(251,113,133,.35); border-radius: 8px; color: #ff9eac; background: rgba(251,113,133,.08); }
 .arena-panel { padding: 16px; border: 1px solid var(--border); border-radius: 16px; background: #0d1824; margin-bottom: 18px; }
@@ -182,6 +187,10 @@ input, select { min-height: 39px; padding: 0 12px; color: var(--text); border: 1
 .battle-slots { display: flex; gap: 8px; }
 .battle-slot { flex: 1; display: grid; grid-template-columns: 25px 1fr; align-items: center; gap: 7px; padding: 8px; border: 1px solid var(--border); border-radius: 8px; color: var(--muted); font-size: 11px; }
 .battle-slot.loaded { border-color: rgba(85,224,195,.25); color: var(--text); }.battle-slot small { grid-column: 2; font-size: 9px; }
+.battle-slot.clickable { cursor: pointer; transition: border-color .15s, background .15s; }
+.battle-slot.clickable:hover { border-color: rgba(251,191,36,.5); }
+.battle-slot.mix-selected { border-color: var(--amber); background: rgba(251,191,36,.12); box-shadow: 0 0 0 1px rgba(251,191,36,.35) inset; }
+.mix-tag { font-style: normal; font-size: 9px; font-weight: 800; padding: 1px 4px; border-radius: 4px; color: #1b1408; background: var(--amber); }
 .radical-list { display: flex; gap: 6px; flex-wrap: wrap; color: var(--muted); font-size: 11px; }
 .radical-tag { padding: 6px 8px; border-radius: 7px; color: #ffdf8a; background: rgba(251,191,36,.1); }
 .result-panel { max-width: 720px; margin: 20px auto; border-color: rgba(85,224,195,.32); }
@@ -197,6 +206,7 @@ input, select { min-height: 39px; padding: 0 12px; color: var(--text); border: 1
   nav a { padding: 0 12px; font-size: 12px; }
   .top-actions { margin-left: auto; }.mode-control { font-size: 0; }
   .page-shell { padding: 20px 13px 50px; }.hero-panel { padding: 25px 20px; min-height: 190px; flex-wrap: wrap; }
+  .ocl-editor-host { height: 100vh; min-height: 460px; margin-bottom: calc(25vh + 40px); }
   .dashboard-grid, .slot-manager, .prep-grid, .battle-lower, .shop-aside { grid-template-columns: 1fr; }
   .panel { padding: 17px; }.slot-card { align-items: flex-start; flex-direction: column; }.slot-actions { justify-content: flex-start; }
   .api-key-form { flex-wrap: wrap; }.api-key-form input { flex-basis: 100%; }
@@ -263,10 +273,10 @@ input, select { min-height: 39px; padding: 0 12px; color: var(--text); border: 1
 .fighter-token-position { position: absolute; width: 1px; height: 1px; transform: translate(-50%, -50%); }
 .fighter-token { position: absolute; left: 0; top: 0; display: grid; place-items: center; width: 70px; height: 70px; transform: translate(-50%, -50%); border: 2px solid var(--mint); border-radius: 50%; background: rgba(8,17,27,.92); box-shadow: 0 0 20px rgba(85,224,195,.28), inset 0 0 15px rgba(85,224,195,.1); }
 .fighter-token.enemy-token { border-color: var(--danger); box-shadow: 0 0 20px rgba(251,113,133,.25), inset 0 0 15px rgba(251,113,133,.1); }
-.token-molecule { width: 54px; height: 42px; overflow: hidden; }
-.token-molecule .molecule-graphic { height: 42px; background: transparent; }
-.token-molecule .molecule-graphic svg { max-height: 40px; }
-.token-molecule .molecule-graphic.condensed span, .token-molecule .molecule-graphic.formula span { font-size: 12px; }
+.token-molecule { width: 84px; height: 62px; overflow: hidden; }
+.token-molecule .molecule-graphic { height: 62px; background: transparent; }
+.token-molecule .molecule-graphic svg { max-height: 58px; }
+.token-molecule .molecule-graphic.condensed span, .token-molecule .molecule-graphic.formula span { font-size: 15px; }
 .fighter-caption { position: absolute; top: 42px; left: 0; max-width: 160px; padding: 3px 7px; transform: translateX(-50%); border: 1px solid var(--border); border-radius: 6px; background: rgba(8,17,27,.88); color: var(--text); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .token-cooldowns { position: absolute; top: -44px; left: 0; display: flex; gap: 4px; transform: translateX(-50%); }
 .token-cooldowns i { width: 8px; height: 8px; border: 1px solid rgba(231,240,247,.5); border-radius: 50%; background: #243444; }
@@ -277,12 +287,12 @@ input, select { min-height: 39px; padding: 0 12px; color: var(--text); border: 1
 .battle-property-panel summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; cursor: pointer; list-style: none; }
 .battle-property-panel summary::-webkit-details-marker { display: none; }
 .battle-property-panel summary > span:first-child { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
-.battle-property-panel summary > .molecule-graphic { flex: 0 0 38px; width: 38px; height: 28px; border-radius: 5px; }
-.battle-property-panel summary .molecule-graphic svg { max-height: 25px; }
-.battle-property-panel summary .molecule-graphic.condensed span, .battle-property-panel summary .molecule-graphic.formula span { font-size: 9px; }
+.battle-property-panel summary > .molecule-graphic { flex: 0 0 76px; width: 76px; height: 50px; border-radius: 6px; }
+.battle-property-panel summary .molecule-graphic svg { max-height: 46px; }
+.battle-property-panel summary .molecule-graphic.condensed span, .battle-property-panel summary .molecule-graphic.formula span { font-size: 11px; }
 .battle-property-panel summary .summary-name { min-width: 0; color: var(--muted); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fighter-property-content { margin-top: 10px; }
-.fighter-property-content .property-panel-content > .property-molecule { display: none; }
+.fighter-property-content .property-panel-content > .property-molecule { display: block; margin: 2px -4px 10px; }
 .fighter-property-content .property-panel-content > h3 { font-size: 14px; }
 .fighter-property-content .property-panel-content > p { margin-bottom: 6px; }
 .battle-layout .battle-lower { grid-template-columns: 1fr; }
@@ -387,3 +397,46 @@ input, select { min-height: 39px; padding: 0 12px; color: var(--text); border: 1
 .reaction-equation-hud .equation-line.pyrolysis { border-left-color: #fb923c; color: #ffedd5; }
 .reaction-equation-hud small { opacity: .8; }
 .reaction-equation-hud em { color: #fbbf24; font-style: normal; }
+.molecule-graphic.skeletal {
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 6px;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.molecule-graphic.skeletal svg {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: 100%;
+  max-height: 100%;
+  background: transparent !important;
+  overflow: visible;
+}
+
+.molecule-graphic.skeletal svg rect {
+  fill: transparent !important;
+}
+
+/* 战斗页键线式：放大头像与属性面板容器，避免固定高度被小头像裁切 */
+.fighter-token { width: 96px; height: 96px; }
+.token-molecule { width: 84px; height: 62px; overflow: hidden; }
+.token-molecule .molecule-graphic.skeletal { height: 62px; padding: 2px; }
+.token-molecule .molecule-graphic svg { max-height: 58px; }
+.fighter-caption { top: 58px; max-width: 190px; }
+.token-cooldowns { top: -48px; }
+.battle-property-panel summary > .molecule-graphic.skeletal { flex: 0 0 76px; width: 76px; height: 50px; border-radius: 6px; padding: 2px; }
+.battle-property-panel summary .molecule-graphic svg { max-height: 46px; }
+.fighter-property-content .property-panel-content > .property-molecule { display: block; margin: 2px -4px 10px; }
+.fighter-property-content .property-panel-content > .property-molecule .molecule-graphic.skeletal {
+  height: 132px;
+  padding: 8px;
+  border-radius: 9px;
+  background: radial-gradient(ellipse, rgba(85,224,195,.1), transparent 72%);
+}
+.stage-card-mol .molecule-graphic.skeletal { height: 108px; padding: 4px; }
+.selected-molecule .molecule-graphic.skeletal { height: 130px; padding: 4px; }

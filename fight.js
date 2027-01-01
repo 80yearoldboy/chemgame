@@ -9,14 +9,65 @@
   const PYROLYSIS_SHIELD_MS = G.PYROLYSIS_SHIELD_MS || 3000;
   const GAS_FIELD_DURATION = G.GAS_FIELD_DURATION || 20000;
   const RADICAL_CONTACT_COOLDOWN_MS = 2000;
+  const ROOM_TEMP = 25, TEMP_MIN = -196, TEMP_MAX = 1200;
+  const TEMP_COLS = 10, TEMP_ROWS = 6;
+  const TEMP_TOOL_RADIUS = 300;
+  const TEMP_RECOVER_RATE = 0.14; // 未使用道具时，各点温度每秒向室温靠近的比例
 
   let selectedStage = G.STAGES[0], player = null, enemy = null, bullets = [], radicals = [], gasFields = [];
-  let running = false, finished = false, animationId = 0, startTime = 0, lastFrame = 0, lastTemperatureAt = 0;
-  let timeLeft = 180, temperature = 25, lootMolecule = null, lastHudAt = 0;
+  let running = false, finished = false, animationId = 0, startTime = 0, lastFrame = 0;
+  let timeLeft = 180, lootMolecule = null, lastHudAt = 0;
   let thermalCheckRunning = false, randomLoading = false, randomRequestSeq = 0;
   let equationHistory = [];
+  let temperatureGrid = [];
+  const mixedSlots = new Set();
   const cooldowns = [{}, {}], toolCooldowns = [{}, {}], reactionBusy = [false, false], pendingHits = [[], []], pressed = new Set();
   const tokenSignature = ["", ""];
+
+  const CELL_W = arena.width / TEMP_COLS, CELL_H = arena.height / TEMP_ROWS;
+  function resetTemperatureGrid() {
+    temperatureGrid = [];
+    for (let i = 0; i < TEMP_COLS * TEMP_ROWS; i++) temperatureGrid.push(ROOM_TEMP);
+  }
+  function cellCenter(col, row) {
+    return { x: (col + 0.5) * CELL_W, y: (row + 0.5) * CELL_H };
+  }
+  function temperatureAt(x, y) {
+    const col = clamp(Math.floor((Number(x) || 0) / CELL_W), 0, TEMP_COLS - 1);
+    const row = clamp(Math.floor((Number(y) || 0) / CELL_H), 0, TEMP_ROWS - 1);
+    return temperatureGrid[row * TEMP_COLS + col];
+  }
+  function fighterTemperature(fighter) {
+    return fighter ? temperatureAt(fighter.x, fighter.y) : ROOM_TEMP;
+  }
+  // 不使用道具时，场上每个温度点独立向室温靠近
+  function relaxTemperatures(delta) {
+    const factor = Math.min(1, delta * TEMP_RECOVER_RATE);
+    for (let i = 0; i < temperatureGrid.length; i++) {
+      const next = temperatureGrid[i] + (ROOM_TEMP - temperatureGrid[i]) * factor;
+      temperatureGrid[i] = Math.abs(next - ROOM_TEMP) < 0.05 ? ROOM_TEMP : clamp(next, TEMP_MIN, TEMP_MAX);
+    }
+  }
+  // 温度道具：立刻把作用范围内各点温度改为与道具最高/最低温取最大/最小值
+  function applyTemperatureTool(tool, actor) {
+    const limit = clamp(ROOM_TEMP + Number(tool.delta) || 0, TEMP_MIN, TEMP_MAX);
+    const heating = Number(tool.delta) > 0;
+    const originX = actor ? actor.x : arena.width / 2, originY = actor ? actor.y : arena.height / 2;
+    let affected = 0;
+    for (let row = 0; row < TEMP_ROWS; row++) {
+      for (let col = 0; col < TEMP_COLS; col++) {
+        const center = cellCenter(col, row);
+        if (Math.hypot(center.x - originX, center.y - originY) > TEMP_TOOL_RADIUS) continue;
+        const index = row * TEMP_COLS + col;
+        const current = temperatureGrid[index];
+        const next = heating ? Math.max(current, limit) : Math.min(current, limit);
+        if (Math.abs(next - current) > 0.01) affected++;
+        temperatureGrid[index] = next;
+      }
+    }
+    const label = heating ? "最高 " + Math.round(limit) + "°C" : "最低 " + Math.round(limit) + "°C";
+    return { limit: limit, heating: heating, affected: affected, label: label };
+  }
 
   function getFighterRadius(fighter) {
     return fighter && fighter.molecule && typeof G.getMoleculeRadius === "function" ? G.getMoleculeRadius(fighter.molecule) : arena.radius;
@@ -62,9 +113,11 @@
       (p.isRadical ? ' <em>自由基</em>' : "");
   }
   function pushReactionEquation(target, projectile, result, temp, extra) {
-    const left = moleculeEqLabel(target && target.molecule) +
-      ' <b>+</b> ' + G.escapeHtml(projectile && (projectile.name || projectile.formula || "弹丸")) +
-      (projectile && projectile.formula ? ' <small>(' + G.escapeHtml(projectile.formula) + ')</small>' : "");
+    const reagents = Array.isArray(projectile) ? projectile : [projectile];
+    const left = moleculeEqLabel(target && target.molecule) + reagents.map(function (reagent) {
+      return ' <b>+</b> ' + G.escapeHtml(reagent && (reagent.name || reagent.formula || "弹丸")) +
+        (reagent && reagent.formula ? ' <small>(' + G.escapeHtml(reagent.formula) + ')</small>' : "");
+    }).join("");
     const cond = ' --[ ' + Math.round(temp) + '°C' + (extra ? ' ' + G.escapeHtml(extra) : '') + ' ]→ ';
     if (result && result.feasible) {
       const products = (result.products || []).map(productEqLabel).join(' <b>+</b> ') || '无稳定产物';
@@ -140,29 +193,61 @@
       $("stageHint").textContent = "随机挑战（" + source + "）：" +
         selectedStage.enemyMolecule.systematicName + " · " + selectedStage.enemyMolecule.formula +
         " · " + Number(selectedStage.enemyMolecule.molarMass).toFixed(2) + " g/mol；奖励 " +
-        selectedStage.reward + " ◈。";
+        selectedStage.reward + " ◈。独立支线，不计入主线进度与星级。";
+      renderStageCard();
       showMode();
     });
   }
 
-  function renderPreparation() {
-    const slot = G.StorageAdapter.getActiveSlot(), stageSelect = $("stageSelect");
-    const currentValue = stageSelect.value;
-    stageSelect.innerHTML = G.STAGES.map(function (stage) {
-      const unlocked = slot.unlockedStages.indexOf(stage.stageId) !== -1;
-      return '<option value="' + stage.stageId + '" ' + (unlocked ? "" : "disabled") + '>' +
-        G.escapeHtml(stage.name) + (unlocked ? "" : " · 未解锁") + '</option>';
-    }).join("") + '<option value="random">🎲 随机挑战（AI 生成复杂结构）</option>';
-
-    if (currentValue && (currentValue === "random" || G.STAGES.some(function (s) { return String(s.stageId) === currentValue; }))) stageSelect.value = currentValue;
-    else stageSelect.value = String(G.STAGES[0].stageId);
-
-    if (stageSelect.value === "random") {
-      if (!selectedStage || !selectedStage.random) loadRandomStage();
+  function starText(count) {
+    const n = Math.max(0, Math.min(3, Number(count) || 0));
+    return "★".repeat(n) + "☆".repeat(3 - n);
+  }
+  function applyStageFromQuery() {
+    const slot = G.StorageAdapter.getActiveSlot();
+    const params = new URLSearchParams(window.location.search);
+    let raw = params.get("stage");
+    if (!raw) { try { raw = sessionStorage.getItem("chemgame_selected_stage"); } catch (_) { } }
+    if (raw === "random") { loadRandomStage(); return; }
+    const id = Number(raw);
+    const stage = G.STAGES.find(function (s) { return s.stageId === id; });
+    if (stage && (slot.unlockedStages || [1]).indexOf(id) !== -1) {
+      selectedStage = stage;
+      try { sessionStorage.setItem("chemgame_selected_stage", String(id)); } catch (_) { }
     } else {
-      selectedStage = G.STAGES.find(function (stage) { return stage.stageId === Number(stageSelect.value); }) || G.STAGES[0];
-      renderMoleculeOptions();
+      selectedStage = G.STAGES[0];
     }
+    renderMoleculeOptions();
+  }
+  function renderStageCard() {
+    const slot = G.StorageAdapter.getActiveSlot();
+    const s = selectedStage;
+    const id = s.random ? "?" : s.stageId;
+    const stars = s.random ? 0 : (slot.stageStars || {})[s.stageId] || 0;
+    let graphic = "";
+    try { graphic = G.MoleculeDisplay.render(s.enemyMolecule); } catch (_) { graphic = ""; }
+    $("stageCard").innerHTML =
+      '<div class="stage-card-head"><p class="eyebrow">CARBON NODE ' + (s.random ? "?" : "C" + id) + '</p>' +
+      '<span class="stage-badge ' + (s.boss ? "boss" : "") + '">' +
+      (s.random ? "随机挑战" : s.boss ? "BOSS" : "普通关卡") + '</span></div>' +
+      '<h3>' + G.escapeHtml(s.name || "随机挑战") + '</h3>' +
+      '<div class="stage-card-mol">' + graphic + '<div><strong>' +
+      G.escapeHtml(s.enemyMolecule.systematicName) + '</strong><small>' +
+      G.escapeHtml(s.enemyMolecule.formula) + ' · ' + Number(s.enemyMolecule.molarMass).toFixed(2) +
+      ' g/mol</small></div></div>' +
+      '<div class="stage-card-meta"><span>奖励 ' + s.reward + ' ◈</span>' +
+      (s.random ? "<span>主线之外 · 不计星级</span>" : "<span>" + starText(stars) + "</span>") +
+      '<a class="text-link" href="stages.html">' + (s.random ? "返回碳链地图 →" : "更换关卡 →") + '</a></div>';
+    const sideLink = $("randomChallengeLink");
+    if (sideLink) {
+      sideLink.href = s.random ? "fight.html" : "fight.html?stage=random";
+      sideLink.textContent = s.random ? "↩ 返回主线关卡" : "🎲 进入随机挑战";
+    }
+  }
+  function renderPreparation() {
+    const slot = G.StorageAdapter.getActiveSlot();
+    if (selectedStage && selectedStage.random) loadRandomStage();
+    else applyStageFromQuery();
 
     const hasLoadout = slot.ammoSlots.some(Boolean) || slot.toolSlots.some(Boolean);
     $("ammoWarning").hidden = hasLoadout;
@@ -171,8 +256,9 @@
       $("stageHint").textContent = selectedStage.random
         ? ("随机挑战：" + selectedStage.enemyMolecule.systematicName + " · " + selectedStage.enemyMolecule.formula +
            " · " + Number(selectedStage.enemyMolecule.molarMass).toFixed(2) + " g/mol；奖励 " + selectedStage.reward + " ◈。")
-        : (selectedStage.boss ? "Boss 关：击败芳香环挑战者，获得额外奖励。" : "本关奖励 " + selectedStage.reward + " ◈。弹药无限使用，仅受冷却限制。");
+        : (selectedStage.boss ? "Boss 关：击败本关强敌，获得额外奖励与星级。" : "本关奖励 " + selectedStage.reward + " ◈。弹药无限使用，仅受冷却限制。");
     }
+    renderStageCard();
     showMode();
   }
 
@@ -181,7 +267,10 @@
 
   function renderToken(fighter) {
     const index = fighter.side, tokenId = index === 0 ? "playerToken" : "enemyToken";
-    const container = $(tokenId), signature = fighter.molecule.id + "|" + fighter.molecule.systematicName + "|" + fighter.molecule.formula + "|" + G.MoleculeDisplay.getMode();
+    const container = $(tokenId), signature = [
+      fighter.molecule.id, fighter.molecule.systematicName, fighter.molecule.formula,
+      (fighter.molecule.skeletalSvg || "").length, G.MoleculeDisplay.getMode()
+    ].join("|");
     if (tokenSignature[index] !== signature) {
       const sideClass = index === 0 ? "player-token" : "enemy-token";
       container.innerHTML = '<div class="fighter-token ' + sideClass + '"><div class="token-molecule">' +
@@ -212,8 +301,8 @@
     $("enemySummary").innerHTML = G.MoleculeDisplay.render(enemy.molecule, { mode: G.MoleculeDisplay.getMode() }) +
       '<span class="summary-name">' + G.escapeHtml(enemy.molecule.systematicName) + " · " + G.escapeHtml(enemy.molecule.formula) +
       (eShield > 0 ? " · 🛡 " + eShield + "s" : "") + '</span>';
-    G.renderPropertyPanel(player.molecule, $("playerPanel"), { temperature: temperature, effects: pEffects });
-    G.renderPropertyPanel(enemy.molecule, $("enemyPanel"), { temperature: temperature, effects: eEffects });
+    G.renderPropertyPanel(player.molecule, $("playerPanel"), { temperature: fighterTemperature(player), effects: pEffects });
+    G.renderPropertyPanel(enemy.molecule, $("enemyPanel"), { temperature: fighterTemperature(enemy), effects: eEffects });
   }
 
   function renderCombatHud() {
@@ -221,20 +310,33 @@
     const slot = G.StorageAdapter.getActiveSlot();
     $("battleSlots").innerHTML = slot.ammoSlots.map(function (id, index) {
       const ammo = ammoById(id), cooling = (cooldowns[0][index] || 0) > Date.now();
-      return '<div class="battle-slot ' + (ammo ? "loaded" : "") + '"><kbd>' + (index + 1) + '</kbd><span>' +
-        (ammo ? G.escapeHtml(ammo.name) : "空") + '</span><small>' +
+      const mixed = mixedSlots.has(index);
+      return '<div class="battle-slot clickable ' + (ammo ? "loaded" : "") + (mixed ? " mix-selected" : "") +
+        '" data-mix-slot="' + index + '" title="点击编入/移出混合弹"><kbd>' + (index + 1) + '</kbd><span>' +
+        (ammo ? G.escapeHtml(ammo.name) : "空") + (mixed ? ' <em class="mix-tag">混</em>' : '') + '</span><small>' +
         (cooling ? "冷却中" : (ammo ? ammo.formula : "未装备")) +
         (ammo && ammo.type === "radical" ? ' · <em class="source-badge">' + G.escapeHtml(ammo.sourceName || "内置") + '</em>' : "") +
         '</small></div>';
     }).join("");
+    const selectedReagents = Array.from(mixedSlots).sort().map(function (index) { return ammoById(slot.ammoSlots[index]); }).filter(Boolean);
+    const mixButton = $("mixFire");
+    if (mixButton) {
+      mixButton.disabled = !running || finished || selectedReagents.length < 2;
+      mixButton.textContent = selectedReagents.length >= 2
+        ? "发射混合弹（" + selectedReagents.map(function (a) { return a.formula; }).join(" + ") + "）"
+        : "勾选 2 个以上弹槽混合发射";
+    }
     const tools = G.getTools();
     $("battleTools").innerHTML = slot.toolSlots.map(function (id, index) {
       const tool = tools.find(function (item) { return item.id === id; });
       const cooling = (toolCooldowns[0][index] || 0) > Date.now();
+      const tempLabel = tool && tool.type === "temperature"
+        ? (Number(tool.delta) > 0 ? "最高 " : "最低 ") + Math.round(ROOM_TEMP + Number(tool.delta)) + "°C"
+        : null;
       return '<div class="battle-slot ' + (tool ? "loaded" : "") + '"><kbd>' + ["Q", "E", "R", "F"][index] + '</kbd><span>' +
         (tool ? G.escapeHtml(tool.name) : "空") + '</span><small>' +
-        (cooling ? "冷却中" : (tool ? (tool.type === "temperature" ? (tool.delta > 0 ? "+" : "") + tool.delta + "°C" :
-          tool.type === "shield" ? "保护气 " + tool.gas : "热裂解") : "未装备")) + '</small></div>';
+        (cooling ? "冷却中" : (tool ? (tempLabel ||
+          (tool.type === "shield" ? "保护气 " + tool.gas : "热裂解")) : "未装备")) + '</small></div>';
     }).join("");
     $("radicalList").innerHTML = radicals.length ? radicals.map(function (radical) {
       return '<span class="radical-tag">' + G.escapeHtml(radical.formula) + " " + G.escapeHtml(radical.name) +
@@ -245,12 +347,16 @@
         G.escapeHtml(field.ammo.formula) + " · " + Math.max(0, Math.ceil((field.expiresAt - performance.now()) / 1000)) + " 秒</span>";
     }).join("") : "当前没有气体域";
     $("timer").textContent = Math.max(0, Math.ceil(timeLeft));
-    $("temperature").textContent = Math.round(temperature);
+    if ($("playerTemperature")) $("playerTemperature").textContent = Math.round(fighterTemperature(player));
+    if ($("enemyTemperature")) $("enemyTemperature").textContent = Math.round(fighterTemperature(enemy));
     renderToken(player); renderToken(enemy); renderPanels();
   }
 
   function startBattle() {
     const slot = G.StorageAdapter.getActiveSlot();
+    if (!selectedStage.random && (slot.unlockedStages || [1]).indexOf(selectedStage.stageId) === -1) {
+      G.toast("该关卡尚未解锁，请先完成碳链上的前置关卡", "error"); return;
+    }
     const molecule = slot.molecules.find(function (item) { return item.id === $("moleculeSelect").value; });
     if (!molecule || !validForStage(molecule, selectedStage)) { G.toast("当前分子不符合关卡条件", "error"); return; }
     if (!slot.ammoSlots.some(Boolean) && !slot.toolSlots.some(Boolean)) { G.toast("请先装备至少一种弹药或工具", "error"); return; }
@@ -263,8 +369,9 @@
     equationHistory = [];
     const box = ensureEquationHud();
     box.innerHTML = '<div class="equation-title">实时反应方程式</div><div class="equation-line info">等待反应…</div>';
-    finished = false; running = true; timeLeft = 180; temperature = 25; thermalCheckRunning = false;
-    startTime = performance.now(); lastFrame = startTime; lastTemperatureAt = startTime + 180000;
+    finished = false; running = true; timeLeft = 180; thermalCheckRunning = false;
+    resetTemperatureGrid(); mixedSlots.clear();
+    startTime = performance.now(); lastFrame = startTime;
     lastHudAt = 0; pressed.clear();
     $("arenaSection").hidden = false; $("resultPanel").hidden = true; $("resetBattle").disabled = false;
     $("battleStatus").textContent = "战斗进行中";
@@ -278,22 +385,37 @@
     return { x: (event.clientX - rect.left) / rect.width * arena.width, y: (event.clientY - rect.top) / rect.height * arena.height };
   }
 
-  function shoot(actor, slotIndex) {
+  function shoot(actor, slotIndex, slotIndices) {
     if (!running || finished || !actor || performance.now() < actor.stunnedUntil) return;
-    const ammo = ammoById(ammoConfiguration(actor.side)[slotIndex]);
-    if (!ammo) return;
+    const config = ammoConfiguration(actor.side);
+    const indices = Array.isArray(slotIndices) && slotIndices.length ? slotIndices : [slotIndex];
+    const reagents = indices.map(function (index) { return ammoById(config[index]); }).filter(Boolean);
+    if (!reagents.length) return;
     const now = Date.now(), difficulty = actor.side === 1 ? selectedStage.difficulty.cooldownMultiplier : 1;
     const buff = actor.buffs.expiresAt > now ? actor.buffs.cooldownMultiplier || 1 : 1;
-    const cooldown = (ammo.cooldownMs || (ammo.type === "radical" ? 1350 : 1050)) * difficulty * buff;
-    if ((cooldowns[actor.side][slotIndex] || 0) > now) return;
-    cooldowns[actor.side][slotIndex] = now + cooldown;
+    const baseCooldown = Math.max.apply(null, reagents.map(function (ammo) {
+      return ammo.cooldownMs || (ammo.type === "radical" ? 1350 : 1050);
+    }));
+    const cooldown = baseCooldown * difficulty * buff * (reagents.length > 1 ? 1.25 : 1);
+    if (indices.some(function (index) { return (cooldowns[actor.side][index] || 0) > now; })) return;
+    indices.forEach(function (index) { cooldowns[actor.side][index] = now + cooldown; });
     const direction = actor.aim || (actor.side === 0 ? 0 : Math.PI);
+    const ammo = reagents[0], blended = reagents.length > 1;
     bullets.push({
       x: actor.x + Math.cos(direction) * (getFighterRadius(actor) + 8),
       y: actor.y + Math.sin(direction) * (getFighterRadius(actor) + 8),
       vx: Math.cos(direction) * 440, vy: Math.sin(direction) * 440,
-      owner: actor.side, slotIndex: slotIndex, ammo: ammo, color: ammo.color, alive: true
+      owner: actor.side, slotIndex: slotIndex, ammo: ammo, reactants: reagents,
+      blended: blended, color: blended ? "#fbbf24" : ammo.color, alive: true
     });
+  }
+  function fireMixedShot(actor) {
+    if (!actor || actor.side !== 0) return;
+    const indices = Array.from(mixedSlots).sort(function (a, b) { return a - b; });
+    if (indices.length < 2) { G.toast("请先勾选至少 2 个弹槽", "error"); return; }
+    shoot(actor, indices[0], indices);
+    mixedSlots.clear();
+    renderCombatHud();
   }
 
   function spawnRadical(radicalData, x, y, effectId, source, protectedSide) {
@@ -310,11 +432,12 @@
     });
   }
 
-  function spawnGasField(bullet) {
+  function spawnGasField(bullet, ammo) {
     const now = performance.now();
     const radius = Math.max(getFighterRadius(player), getFighterRadius(enemy), 190);
+    const gas = ammo || bullet.ammo;
     gasFields.push({
-      id: "gas-" + Date.now() + Math.random(), owner: bullet.owner, ammo: bullet.ammo,
+      id: "gas-" + Date.now() + Math.random(), owner: bullet.owner, ammo: gas,
       x: bullet.x, y: bullet.y, radius: radius, expiresAt: now + GAS_FIELD_DURATION,
       lastReactionAt: [-Infinity, -Infinity]
     });
@@ -342,41 +465,41 @@
 
   async function replaceWithProduct(target, productData) {
     if (!G.isOrganicFormula(productData.formula) || productData.isOrganic === false) {
-      finish(target.side === 0 ? "enemy" : "player", "最大稳定产物为无机物，目标分子失去有机结构。"); return;
+      finish(target.side === 0 ? "enemy" : "player", "最大稳定产物为无机物，目标分子失去有机结构。"); return null;
     }
-    const product = {
-      id: "battle-" + Date.now(), systematicName: productData.systematicName || "",
-      formula: productData.formula, molarMass: G.calcMolarMass(productData.formula),
-      smiles: productData.smiles || "", condensedFormula: productData.condensedFormula || productData.formula,
-      skeletalSvg: G.sanitizeSkeletalSvg(productData.skeletalSvg || ""), displayModeFallback: "condensed",
-      graph: { nodes: [], edges: [] }, buildMethod: "react",
-      isOrganic: true, fragments: [], functionalGroups: [], properties: {},
-      favorite: false, createdAt: Date.now(), sourceStage: selectedStage.stageId
-    };
-    let inferred;
-    try { inferred = await G.inferMolecule(product, []); }
-    catch (err) { if (typeof G.localInferMolecule === "function") inferred = G.localInferMolecule(product, []); else throw err; }
-    if (!G.validateMolecule(inferred).valid) throw new Error("产物分子数据无效");
-    if (!inferred.skeletalSvg) inferred.skeletalSvg = G.renderSmilesToSkeletalSvg(inferred.smiles || "");
-    inferred.buildMethod = "react";
-    target.molecule = inferred;
+    // 产物识别与命名统一由本地 openchemlib_full.js 完成；不再调用 LLM 或 inferMolecule，
+    // 避免命名/网络异常导致产物分析失败而保留原分子。
+    const built = typeof G.buildReactionProduct === "function"
+      ? await G.buildReactionProduct(productData, { stageId: selectedStage.stageId })
+      : await G.localInferMolecule(Object.assign({}, productData, {
+          graph: { nodes: [], edges: [] }, buildMethod: "react", isOrganic: true
+        }), []);
+    if (!built.skeletalSvg) built.skeletalSvg = G.renderSmilesToSkeletalSvg(built.smiles || "");
+    if (!built.systematicName) built.systematicName = built.formula;
+    target.molecule = built;
     tokenSignature[target.side] = "";
+    if ($("battleStatus")) {
+      $("battleStatus").textContent = (target.side === 0 ? "玩家" : "对手") + " 已变为：" +
+        built.systematicName + "（" + built.formula + "）";
+    }
     renderCombatHud();
+    return built;
   }
 
-  function pickLargestOrganic(products, targetMolecule) {
-    const maxCarbon = targetMolecule && targetMolecule.formula
+  function pickLargestOrganic(products, targetMolecule, options) {
+    const targetC = targetMolecule && targetMolecule.formula
       ? ((G.parseFormula(targetMolecule.formula) || {}).C || 0)
       : Infinity;
-    if (typeof G.getMaxOrganicProduct === "function") {
-      return G.getMaxOrganicProduct(products, { maxCarbon: maxCarbon });
+    const extraC = options && Number.isFinite(options.extraCarbon) ? options.extraCarbon : 0;
+    if (typeof G.pickBattleProduct === "function") {
+      return G.pickBattleProduct(products, targetMolecule, { maxCarbon: targetC + extraC });
     }
     const organic = (Array.isArray(products) ? products : []).filter(function (p) {
       if (!p || p.isRadical === true) return false;
       const mass = G.calcMolarMass(p.formula);
       if (mass === null || mass > 1000) return false;
       const c = ((G.parseFormula(p.formula) || {}).C || 0);
-      if (c > maxCarbon) return false;
+      if (c > targetC + extraC) return false;
       return G.isOrganicFormula(p.formula) && p.isOrganic !== false;
     }).map(function (p) { return Object.assign({}, p, { molarMass: G.calcMolarMass(p.formula) }); });
     organic.sort(function (a, b) { return b.molarMass - a.molarMass; });
@@ -387,8 +510,9 @@
     if (!running || finished || !fighter || !fighter.molecule || fighter.pyrolysisBusy) return null;
     const now = performance.now();
     if (now < (fighter.thermalShieldUntil || 0)) return null;
+    const localTemp = fighterTemperature(fighter);
     const decomp = Number(fighter.molecule.properties && fighter.molecule.properties.decompositionTemperature || 400);
-    if (autoTrigger && temperature < decomp) return null;
+    if (autoTrigger && localTemp < decomp) return null;
     fighter.pyrolysisBusy = true;
     const label = fighter.side === 0 ? "玩家" : "对手";
     $("battleStatus").textContent = label + " 热裂解判定中…";
@@ -400,22 +524,26 @@
       trigger: autoTrigger ? "temperature_threshold" : "pyrolysis_tool"
     };
     try {
-      let result = await G.judgePyrolysis(fighter.molecule, temperature, conditions);
+      let result = await G.judgePyrolysis(fighter.molecule, localTemp, conditions);
       if (!running || finished) return null;
-      if (autoTrigger && temperature >= decomp && (!result || !result.feasible || !Array.isArray(result.products))) {
-        if (typeof G.localJudgePyrolysis === "function") result = G.localJudgePyrolysis(fighter.molecule, temperature, conditions);
+      if (autoTrigger && localTemp >= decomp && (!result || !result.feasible || !Array.isArray(result.products))) {
+        if (typeof G.localJudgePyrolysis === "function") result = G.localJudgePyrolysis(fighter.molecule, localTemp, conditions);
       }
       if (!result || !result.feasible) {
         $("battleStatus").textContent = label + " 未发生热裂解：" + (result && result.reason || "条件不足");
-        pushPyrolysisEquation(fighter.molecule, [], temperature, "未裂解");
+        pushPyrolysisEquation(fighter.molecule, [], localTemp, "未裂解");
         if (autoTrigger) fighter.thermalShieldUntil = performance.now() + 1500;
         return { inorganic: false, replaced: false, feasible: false };
+      }
+      // 所有热裂解产物统一由本地 OpenChemLib 重新识别、命名与绘制键线式
+      if (typeof G.normalizeProductsWithOpenChemLib === "function") {
+        result.products = G.normalizeProductsWithOpenChemLib(result.products);
       }
       (result.products || []).filter(function (product) { return product && product.isRadical; }).forEach(function (product) {
         spawnRadical(product, fighter.x, fighter.y, effectFromFormula(product.formula), "热裂解产物", fighter.side);
       });
-      pushPyrolysisEquation(fighter.molecule, result.products, temperature);
-      const largest = pickLargestOrganic(result.products, fighter.molecule);
+      pushPyrolysisEquation(fighter.molecule, result.products, localTemp);
+      const largest = pickLargestOrganic(result.products, fighter.molecule, { extraCarbon: 0 });
       if (largest.failed || !largest.product) {
         $("battleStatus").textContent = label + " 热裂解后变为无机物";
         return { inorganic: true, replaced: false, feasible: true };
@@ -443,10 +571,11 @@
     if (player.pyrolysisBusy || enemy.pyrolysisBusy) return;
     thermalCheckRunning = true;
     try {
+      const pTemp = fighterTemperature(player), eTemp = fighterTemperature(enemy);
       const pDecomp = Number(player.molecule.properties && player.molecule.properties.decompositionTemperature || 400);
       const eDecomp = Number(enemy.molecule.properties && enemy.molecule.properties.decompositionTemperature || 400);
       const pShielded = now < (player.thermalShieldUntil || 0), eShielded = now < (enemy.thermalShieldUntil || 0);
-      const pBreaks = temperature >= pDecomp && !pShielded, eBreaks = temperature >= eDecomp && !eShielded;
+      const pBreaks = pTemp >= pDecomp && !pShielded, eBreaks = eTemp >= eDecomp && !eShielded;
       if (!pBreaks && !eBreaks) return;
       if (pBreaks && eBreaks) {
         const results = await Promise.all([performPyrolysis(player, "温度达到分解温度", true), performPyrolysis(enemy, "温度达到分解温度", true)]);
@@ -474,9 +603,12 @@
     if (!tool || (toolCooldowns[actor.side][slotIndex] || 0) > Date.now()) return;
     toolCooldowns[actor.side][slotIndex] = Date.now() + tool.cooldown;
     if (tool.type === "temperature") {
-      temperature = clamp(temperature + tool.delta, -196, 1200);
-      $("battleStatus").textContent = tool.name + "：环境温度 " + Math.round(temperature) + "°C";
-      pushEquation('环境条件 --[ ' + G.escapeHtml(tool.name) + ' ]→ 温度调整为 ' + Math.round(temperature) + '°C', "info");
+      const applied = applyTemperatureTool(tool, actor);
+      const pTemp = Math.round(fighterTemperature(player)), eTemp = Math.round(fighterTemperature(enemy));
+      $("battleStatus").textContent = tool.name + "：" + applied.label + "，取" + (applied.heating ? "较大" : "较小") +
+        "值（玩家处 " + pTemp + "°C / 对手处 " + eTemp + "°C）";
+      pushEquation('温控道具 --[ ' + G.escapeHtml(tool.name) + ' ]→ ' + applied.label +
+        '（玩家处 ' + pTemp + '°C / 对手处 ' + eTemp + '°C）', "info");
       renderCombatHud();
       checkThermalDecomposition(performance.now());
       return;
@@ -487,7 +619,7 @@
       $("battleStatus").textContent = tool.name + "已生效";
       pushEquation('保护气 --[ ' + G.escapeHtml(tool.name) + ' ]→ 生成 ' + Math.round(tool.duration / 1000) + ' 秒护盾', "info");
     } else if (tool.type === "pyrolysis") {
-      if (temperature < 100) { G.toast("热裂解需要至少 100°C", "error"); $("battleStatus").textContent = "热裂解需要至少 100°C"; }
+      if (fighterTemperature(actor) < 100) { G.toast("所在位置需要至少 100°C 才能热裂解", "error"); $("battleStatus").textContent = "所在位置需要至少 100°C 才能热裂解"; }
       else performPyrolysis(actor, "热裂解反应器", false).then(function (res) {
         if (running && !finished && res && res.inorganic) finish(actor.side === 0 ? "enemy" : "player", "热裂解后分子变为无机物。");
       });
@@ -505,31 +637,47 @@
     reactionBusy[target.side] = true;
     $("battleStatus").textContent = "反应判定中…";
     const attacker = bullet.owner === 0 ? player : enemy, ammo = bullet.ammo;
-    if (ammo.type === "radical") {
-      applyEffect(target, ammo.effectId, attacker, ammo.sourceName || "自由基弹丸");
-      if (!bullet.fromFreeRadical) spawnRadical(ammo, target.x, target.y, ammo.effectId, ammo.sourceName || "内置", target.side);
-      renderCombatHud();
-    }
+    const reagents = Array.isArray(bullet.reactants) && bullet.reactants.length ? bullet.reactants : [ammo];
+    reagents.forEach(function (reagent) {
+      if (reagent.type === "radical") {
+        applyEffect(target, reagent.effectId, attacker, reagent.sourceName || "自由基弹丸");
+        if (!bullet.fromFreeRadical) spawnRadical(reagent, target.x, target.y, reagent.effectId, reagent.sourceName || "内置", target.side);
+      }
+    });
+    if (reagents.some(function (reagent) { return reagent.type === "radical"; })) renderCombatHud();
     try {
+      const localTemp = fighterTemperature(target);
       const protection = isProtected(target, performance.now()) ? target.protection.gas : "";
+      const catalyst = reagents.find(function (reagent) { return reagent.type === "catalyst"; });
       const conditions = {
         activeGas: bullet.gasField ? { name: ammo.name, formula: ammo.formula } : null,
         protectiveGas: protection || null,
-        catalyst: ammo.type === "catalyst" ? { name: ammo.name, formula: ammo.formula } : null,
-        freeRadicalContact: !!bullet.fromFreeRadical
+        catalyst: catalyst ? { name: catalyst.name, formula: catalyst.formula } : null,
+        freeRadicalContact: !!bullet.fromFreeRadical,
+        mixedReagents: reagents.length > 1 ? reagents.map(function (r) { return { name: r.name, formula: r.formula, type: r.type }; }) : null
       };
-      const result = await G.judgeReaction(target.molecule, ammo, temperature, conditions);
+      const result = typeof G.judgeReactionMulti === "function"
+        ? await G.judgeReactionMulti(target.molecule, reagents, localTemp, conditions)
+        : await G.judgeReaction(target.molecule, ammo, localTemp, conditions);
       if (!running || finished) return;
-      pushReactionEquation(target, ammo, result, temperature, bullet.fromFreeRadical ? "游离自由基接触" : "");
+      // 所有反应产物统一由本地 OpenChemLib 重新识别、命名与绘制键线式
+      if (typeof G.normalizeProductsWithOpenChemLib === "function") {
+        result.products = G.normalizeProductsWithOpenChemLib(result.products);
+      }
+      pushReactionEquation(target, reagents, result, localTemp,
+        bullet.fromFreeRadical ? "游离自由基接触" : (reagents.length > 1 ? "多反应物混合" : ""));
       if (result.feasible) {
         result.products.filter(function (product) { return product.isRadical; }).forEach(function (product) {
           spawnRadical(product, target.x, target.y, effectFromFormula(product.formula), "反应产物", target.side);
         });
-        const largest = G.getMaxStableProduct(result.products);
+        const reagentCarbon = reagents.reduce(function (sum, reagent) {
+          return sum + ((G.parseFormula(reagent.formula || "") || {}).C || 0);
+        }, 0);
+        const largest = pickLargestOrganic(result.products, target.molecule, { extraCarbon: reagentCarbon });
         if (largest.failed) { finish(bullet.owner === 0 ? "player" : "enemy", "最大稳定产物为无机物，目标分子失去有机结构。"); return; }
         if (largest.product) {
           try { await replaceWithProduct(target, largest.product); }
-          catch (error) { G.toast("产物性质分析失败，保留原分子：" + error.message, "error"); }
+          catch (error) { G.toast("产物识别异常：" + error.message, "error"); }
         }
       } else {
         $("battleStatus").textContent = "反应不可行：" + (result.reason || "没有发生有效反应");
@@ -666,8 +814,10 @@
       if (Math.hypot(bullet.x - target.x, bullet.y - target.y) <= radius + 8) {
         bullet.alive = false;
         if (isProtected(target, now)) { G.toast((target.side === 0 ? "玩家" : "对手") + " 的护盾阻挡了弹丸", "info"); return; }
-        if (bullet.ammo.type === "active_gas") spawnGasField(bullet);
-        else resolveHit(bullet, target);
+        const reagents = bullet.reactants || [bullet.ammo];
+        const gases = reagents.filter(function (reagent) { return reagent.type === "active_gas"; });
+        gases.forEach(function (gas) { spawnGasField(bullet, gas); });
+        if (gases.length !== reagents.length) resolveHit(bullet, target);
       }
     });
     bullets = bullets.filter(function (bullet) { return bullet.alive; });
@@ -678,16 +828,12 @@
     });
     activateFreeRadicalContacts(now);
     updateGasFields(now);
+    relaxTemperatures(delta);
     const elapsed = (now - startTime) / 1000;
     timeLeft = Math.max(0, 180 - elapsed);
     const anyPyrolyzing = (player && player.pyrolysisBusy) || (enemy && enemy.pyrolysisBusy);
-    if (!anyPyrolyzing && elapsed >= 180 && now - lastTemperatureAt >= 1000) {
-      const seconds = Math.floor((now - lastTemperatureAt) / 1000);
-      temperature = clamp(temperature + seconds * 20, -196, 1200);
-      lastTemperatureAt += seconds * 1000;
-    }
     if (!anyPyrolyzing) checkThermalDecomposition(now);
-    if (elapsed >= 300) finish("draw", "战斗时间耗尽，未能分出胜负。");
+    if (elapsed >= 180) finish("draw", "战斗时间耗尽，未能分出胜负。");
   }
 
   function draw() {
@@ -695,6 +841,17 @@
     const gradient = ctx.createLinearGradient(0, 0, arena.width, arena.height);
     gradient.addColorStop(0, "#0b1725"); gradient.addColorStop(1, "#101c2a");
     ctx.fillStyle = gradient; ctx.fillRect(0, 0, arena.width, arena.height);
+    for (let row = 0; row < TEMP_ROWS; row++) {
+      for (let col = 0; col < TEMP_COLS; col++) {
+        const t = temperatureGrid[row * TEMP_COLS + col];
+        const diff = t - ROOM_TEMP;
+        if (Math.abs(diff) < 1 || !Number.isFinite(t)) continue;
+        const intensity = Math.min(0.26, Math.abs(diff) / 300 * 0.24 + 0.04);
+        ctx.fillStyle = diff > 0 ? 'rgba(251, 113, 133, ' + intensity.toFixed(3) + ')'
+          : 'rgba(56, 189, 248, ' + intensity.toFixed(3) + ')';
+        ctx.fillRect(col * CELL_W, row * CELL_H, CELL_W, CELL_H);
+      }
+    }
     ctx.strokeStyle = "rgba(98, 222, 203, .08)"; ctx.lineWidth = 1;
     for (let x = 25; x < arena.width; x += 50) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, arena.height); ctx.stroke(); }
     for (let y = 25; y < arena.height; y += 50) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(arena.width, y); ctx.stroke(); }
@@ -703,6 +860,12 @@
     if (player && enemy) {
       drawAim(player, "#37dcc1"); drawAim(enemy, "#fa7185");
       drawShield(player, "rgba(163, 230, 53, .35)"); drawShield(enemy, "rgba(163, 230, 53, .35)");
+      [player, enemy].forEach(function (fighter) {
+        const t = Math.round(fighterTemperature(fighter));
+        ctx.fillStyle = t > ROOM_TEMP ? "#ffb16d" : t < ROOM_TEMP ? "#7dd3fc" : "rgba(203,213,225,.75)";
+        ctx.font = "bold 11px sans-serif"; ctx.textAlign = "center";
+        ctx.fillText(t + "°C", fighter.x, fighter.y - getFighterRadius(fighter) - 16);
+      });
     }
     bullets.forEach(function (bullet) {
       ctx.beginPath(); ctx.fillStyle = bullet.color; ctx.shadowColor = bullet.color; ctx.shadowBlur = 14;
@@ -749,6 +912,7 @@
   function finish(winner, reason) {
     if (finished) return;
     finished = true; running = false; thermalCheckRunning = false;
+    mixedSlots.clear();
     bullets = []; radicals = []; gasFields = [];
     pendingHits[0] = []; pendingHits[1] = [];
     cancelAnimationFrame(animationId);
@@ -763,14 +927,23 @@
       let reward, stars;
       if (selectedStage.random) {
         reward = selectedStage.reward; stars = timeLeft > 100 ? 3 : timeLeft > 40 ? 2 : 1;
-        G.StorageAdapter.updateSlot(null, function (s) { s.currency += reward; });
+        G.StorageAdapter.updateSlot(null, function (s) {
+          s.currency += reward;
+          const st = s.randomChallengeStats && typeof s.randomChallengeStats === "object"
+            ? s.randomChallengeStats : { plays: 0, wins: 0 };
+          st.plays = (Number(st.plays) || 0) + 1;
+          st.wins = (Number(st.wins) || 0) + 1;
+          st.lastOpponent = (selectedStage.enemyMolecule && selectedStage.enemyMolecule.systematicName) || "";
+          st.lastFormula = (selectedStage.enemyMolecule && selectedStage.enemyMolecule.formula) || "";
+          s.randomChallengeStats = st;
+        });
       } else {
         const firstClear = !slot.stageStars[selectedStage.stageId];
         reward = selectedStage.reward + (firstClear ? 50 : 20); stars = timeLeft > 100 ? 3 : timeLeft > 40 ? 2 : 1;
         G.StorageAdapter.updateSlot(null, function (s) {
           s.currency += reward;
           s.stageStars[selectedStage.stageId] = Math.max(s.stageStars[selectedStage.stageId] || 0, stars);
-          if (s.unlockedStages.indexOf(selectedStage.stageId + 1) === -1 && selectedStage.stageId < 6) s.unlockedStages.push(selectedStage.stageId + 1);
+          if (s.unlockedStages.indexOf(selectedStage.stageId + 1) === -1 && selectedStage.stageId < G.STAGES.length) s.unlockedStages.push(selectedStage.stageId + 1);
         });
       }
       lootMolecule = G.deepClone(enemy.molecule);
@@ -779,20 +952,27 @@
         G.escapeHtml(lootMolecule.systematicName) + '</strong><small>' + G.escapeHtml(lootMolecule.formula) + " · " +
         Number(lootMolecule.molarMass).toFixed(2) + ' g/mol</small></div></div>';
       $("saveLoot").hidden = false;
-    } else lootMolecule = null;
+    } else {
+      lootMolecule = null;
+      if (selectedStage.random) {
+        G.StorageAdapter.updateSlot(null, function (s) {
+          const st = s.randomChallengeStats && typeof s.randomChallengeStats === "object"
+            ? s.randomChallengeStats : { plays: 0, wins: 0 };
+          st.plays = (Number(st.plays) || 0) + 1;
+          st.lastOpponent = (selectedStage.enemyMolecule && selectedStage.enemyMolecule.systematicName) || "";
+          st.lastFormula = (selectedStage.enemyMolecule && selectedStage.enemyMolecule.formula) || "";
+          s.randomChallengeStats = st;
+        });
+      }
+    }
     draw(); renderCombatHud();
   }
 
-  $("stageSelect").addEventListener("change", function () {
-    if (this.value === "random") { loadRandomStage(); return; }
-    selectedStage = G.STAGES.find(function (stage) { return stage.stageId === Number(this.value); }, this) || G.STAGES[0];
-    renderMoleculeOptions();
-    $("stageHint").textContent = selectedStage.boss ? "Boss 关：击败芳香环挑战者，获得额外奖励。" : "本关奖励 " + selectedStage.reward + " ◈。";
-  });
   $("moleculeSelect").addEventListener("change", renderSelected);
   $("startBattle").addEventListener("click", startBattle);
   $("resetBattle").addEventListener("click", function () {
     running = false; finished = true; thermalCheckRunning = false; cancelAnimationFrame(animationId);
+    mixedSlots.clear();
     bullets = []; radicals = []; gasFields = []; pendingHits[0] = []; pendingHits[1] = [];
     $("arenaSection").hidden = true; $("resultPanel").hidden = true; $("resetBattle").disabled = true;
     player = null; enemy = null; lootMolecule = null; renderPreparation();
@@ -819,12 +999,23 @@
     const point = screenPoint(event);
     player.aim = Math.atan2(point.y - player.y, point.x - player.x);
   });
+  $("battleSlots").addEventListener("click", function (event) {
+    const slot = event.target.closest("[data-mix-slot]");
+    if (!slot || !running || finished) return;
+    const index = Number(slot.dataset.mixSlot);
+    if (!ammoById(G.StorageAdapter.getActiveSlot().ammoSlots[index])) return;
+    if (mixedSlots.has(index)) mixedSlots.delete(index);
+    else mixedSlots.add(index);
+    renderCombatHud();
+  });
+  if ($("mixFire")) $("mixFire").addEventListener("click", function () { fireMixedShot(player); });
   window.addEventListener("keydown", function (event) {
-    if (/^(ArrowUp|ArrowDown|ArrowLeft|ArrowRight)$/.test(event.code) && !$("arenaSection").hidden) event.preventDefault();
+    if (/^(ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Space)$/.test(event.code) && !$("arenaSection").hidden) event.preventDefault();
     pressed.add(event.code);
     if (event.code === "Digit1") shoot(player, 0);
     if (event.code === "Digit2") shoot(player, 1);
     if (event.code === "Digit3") shoot(player, 2);
+    if (event.code === "Space") fireMixedShot(player);
     if (event.code === "KeyQ") useTool(player, 0);
     if (event.code === "KeyE") useTool(player, 1);
     if (event.code === "KeyR") useTool(player, 2);

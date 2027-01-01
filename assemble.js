@@ -7,6 +7,7 @@
   let graph = { nodes: [], edges: [] };
   let selectedNodeId = null, connectFrom = null, connecting = false;
   let analyzedMolecule = null, dragging = null;
+  let editorMode = "ocl", oclEditor = null;
   const modeNames = { skeletal: "键线式", condensed: "结构简式", formula: "分子式" };
 
   function showMode() { $("modeButton").textContent = modeNames[G.MoleculeDisplay.getMode()]; }
@@ -25,6 +26,58 @@
   function setStatus(message, kind) {
     $("assemblyStatus").textContent = message;
     $("assemblyStatus").className = "status-text" + (kind ? " " + kind : "");
+  }
+  function graphFromSmiles(smiles) {
+    const parsed = G.parseSmilesToGraph(smiles);
+    if (!parsed || !parsed.atoms.length) return null;
+    const nodes = parsed.atoms.map(function (atom, index) {
+      return {
+        id: "ocl-atom-" + index, type: "atom", symbol: atom.symbol,
+        aromatic: !!atom.aromatic, x: 70 + (index % 8) * 120,
+        y: 90 + Math.floor(index / 8) * 130, bondsUsed: 0
+      };
+    });
+    const edges = parsed.edges.map(function (edge, index) {
+      return {
+        id: "ocl-bond-" + index, from: nodes[edge.from].id, to: nodes[edge.to].id,
+        type: edge.order === 1.5 ? "aromatic" : edge.order === 3 ? "triple" : edge.order === 2 ? "double" : "single"
+      };
+    });
+    const result = { nodes: nodes, edges: edges };
+    return G.validateGraph(result).valid ? result : null;
+  }
+  function toggleEditorMode() {
+    if (editorMode === "ocl") {
+      const smiles = oclEditor && oclEditor.getSmiles();
+      const converted = smiles ? graphFromSmiles(smiles) : null;
+      if (converted) {
+        graph = converted;
+        selectedNodeId = null;
+        connectFrom = null;
+        renderGraph();
+      } else if (smiles) {
+        G.toast("该结构包含积木编辑器不支持的特性；保留在 OpenChemLib 编辑器中", "error");
+        return;
+      }
+      editorMode = "blocks";
+      $("oclEditorPanel").hidden = true;
+      $("blockEditorPanel").hidden = false;
+      $("editorHeading").textContent = "积木编辑器";
+      $("toggleEditor").textContent = "切换到 OpenChemLib 编辑器";
+    } else {
+      if (graph.nodes.length) {
+        const smiles = G.graphToSmiles(graph);
+        const canonical = window.ChemCore.canonicalizeSmiles(smiles) || smiles;
+        oclEditor.setSmiles(canonical);
+      }
+      editorMode = "ocl";
+      $("blockEditorPanel").hidden = true;
+      $("oclEditorPanel").hidden = false;
+      $("editorHeading").textContent = "OpenChemLib 分子编辑器";
+      $("toggleEditor").textContent = "切换到积木编辑器";
+    }
+    invalidateAnalysis();
+    setStatus(editorMode === "ocl" ? "OpenChemLib 编辑器已就绪" : "积木编辑器已就绪");
   }
   function invalidateAnalysis() {
     analyzedMolecule = null;
@@ -243,19 +296,35 @@
     $("saveMolecule").disabled = true;
     $("retryAnalysis").hidden = true;
     try {
-      const graphCheck = G.validateGraph(graph);
-      if (!graphCheck.valid) throw new Error(graphCheck.error);
-      const formula = G.graphToFormula(graph);
+      let formula, smiles, fragments, moleculeGraph;
+      if (editorMode === "ocl") {
+        const editorSmiles = oclEditor && oclEditor.getSmiles();
+        if (!editorSmiles) throw new Error("请先在 OpenChemLib 编辑器中绘制或粘贴一个分子结构");
+        if (window.ChemCore && !window.ChemCore.ready) await window.ChemCore.init();
+        const structure = window.ChemCore.analyzeSmiles(editorSmiles);
+        if (!structure || !structure.ok) throw new Error("OpenChemLib 无法解析当前结构，请检查价键或 SMILES");
+        formula = structure.formula;
+        smiles = structure.canonicalSmiles;
+        fragments = [];
+        moleculeGraph = { nodes: [], edges: [] };
+      } else {
+        const graphCheck = G.validateGraph(graph);
+        if (!graphCheck.valid) throw new Error(graphCheck.error);
+        formula = G.graphToFormula(graph);
+        smiles = G.graphToSmiles(graph);
+        fragments = Array.from(new Set(graph.nodes.filter(function (node) {
+          return node.type === "group";
+        }).map(function (node) { return node.groupId; })));
+        moleculeGraph = G.deepClone(graph);
+      }
       const mass = G.calcMolarMass(formula);
       if (!G.isOrganicFormula(formula)) throw new Error("结构不是含碳有机物");
       if (mass === null || mass > 1000) throw new Error("相对分子质量必须不超过 1000");
-      const fragments = Array.from(new Set(graph.nodes.filter(function (node) { return node.type === "group"; }).map(function (node) { return node.groupId; })));
-      const canonicalSmiles = G.graphToSmiles(graph);
-      const structureCode = G.graphToStructureCode(graph);
+      const structureCode = moleculeGraph.nodes.length ? G.graphToStructureCode(moleculeGraph) : "";
       const candidate = {
         id: "assembly-preview", systematicName: "", formula: formula, molarMass: mass,
-        smiles: canonicalSmiles,condensedFormula: formula, skeletalSvg: "", structureCode:structureCode, displayModeFallback: "condensed",
-        graph: G.deepClone(graph), buildMethod: "assemble", isomerGroupId: "isomer-" + formula,
+        smiles: smiles, condensedFormula: "", skeletalSvg: "", structureCode: structureCode, displayModeFallback: "condensed",
+        graph: moleculeGraph, buildMethod: "assemble", isomerGroupId: "isomer-" + formula,
         isOrganic: true, fragments: fragments, functionalGroups: [], properties: {},
         favorite: false, createdAt: Date.now(), sourceStage: 0
       };
@@ -294,6 +363,59 @@
     } catch (error) { G.toast(error.message, "error"); }
   }
 
+  if (!window.OCL || !window.OCL.StructureEditor) {
+    $("oclEditorPanel").hidden = true;
+    editorMode = "blocks";
+    $("blockEditorPanel").hidden = false;
+    $("editorHeading").textContent = "积木式分子编辑器";
+    $("toggleEditor").disabled = true;
+    setStatus("OpenChemLib 分子编辑器 API 未加载", "error");
+  } else {
+    try {
+      // OpenChemLib 8.9 (GWT) 在小数 devicePixelRatio（如 1.25）下，
+      // 工具栏 canvas 的绘图缓冲与鼠标热区坐标换算不一致，会导致
+      // "鼠标明显不在按钮上，却触发了那个按钮"的错位。
+      // 创建编辑器期间临时将 DPR 锁为 1，使 canvas 缓冲与 CSS 尺寸 1:1，
+      // 从而让绘制位置与点击热区对齐；结束后恢复原值。
+      const dprDescriptor = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
+      let dprLocked = false;
+      try {
+        if (!dprDescriptor || dprDescriptor.configurable) {
+          Object.defineProperty(window, "devicePixelRatio", {
+            configurable: true,
+            get: function () { return 1; }
+          });
+          dprLocked = true;
+        }
+      } catch (_) { /* 宿主禁止覆盖时降级为原始创建流程 */ }
+      try {
+        oclEditor = window.OCL.StructureEditor.createEditor("oclEditorHost");
+      } finally {
+        if (dprLocked) {
+          try {
+            if (dprDescriptor) Object.defineProperty(window, "devicePixelRatio", dprDescriptor);
+            else delete window.devicePixelRatio;
+          } catch (_) { }
+        }
+      }
+      oclEditor.setSmiles("");
+      oclEditor.setChangeListenerCallback(function () {
+        if (editorMode !== "ocl") return;
+        invalidateAnalysis();
+        const currentSmiles = oclEditor.getSmiles();
+        setStatus(currentSmiles ? "OpenChemLib 结构已更新" : "请在编辑器中绘制或粘贴结构");
+      });
+    } catch (error) {
+      $("oclEditorPanel").hidden = true;
+      editorMode = "blocks";
+      $("blockEditorPanel").hidden = false;
+      $("editorHeading").textContent = "积木式分子编辑器";
+      $("toggleEditor").disabled = true;
+      setStatus("OpenChemLib 编辑器启动失败：" + error.message, "error");
+      G.toast("OpenChemLib 编辑器启动失败：" + error.message, "error");
+    }
+  }
+
   renderTools();
   renderGraph();
   showMode();
@@ -329,8 +451,25 @@
   });
   $("deleteSelected").addEventListener("click", deleteSelected);
   $("duplicateSelected").addEventListener("click", duplicateSelected);
-  $("clearCanvas").addEventListener("click", function () { clearCanvas(false); });
-  $("resetCanvas").addEventListener("click", function () { clearCanvas(true); });
+  $("toggleEditor").addEventListener("click", toggleEditorMode);
+  $("clearCanvas").addEventListener("click", function () {
+    if (editorMode === "ocl" && oclEditor) {
+      oclEditor.setSmiles("");
+      invalidateAnalysis();
+      setStatus("OpenChemLib 编辑器已清空");
+    } else {
+      clearCanvas(false);
+    }
+  });
+  $("resetCanvas").addEventListener("click", function () {
+    clearCanvas(true);
+    if (oclEditor) oclEditor.setSmiles("");
+    editorMode = "ocl";
+    $("oclEditorPanel").hidden = false;
+    $("blockEditorPanel").hidden = true;
+    $("editorHeading").textContent = "OpenChemLib 分子编辑器";
+    $("toggleEditor").textContent = "切换到积木编辑器";
+  });
   $("analyzeGraph").addEventListener("click", analyze);
   $("retryAnalysis").addEventListener("click", analyze);
   $("saveMolecule").addEventListener("click", save);
@@ -343,8 +482,8 @@
     if (analyzedMolecule) G.renderPropertyPanel(analyzedMolecule, $("previewContent"));
   });
   window.addEventListener("keydown", function (event) {
-    if ((event.key === "Delete" || event.key === "Backspace") && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) deleteSelected();
-    if (event.key === "Escape" && connecting) {
+    if (editorMode === "blocks" && (event.key === "Delete" || event.key === "Backspace") && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) deleteSelected();
+    if (editorMode === "blocks" && event.key === "Escape" && connecting) {
       connecting = false; connectFrom = null; $("connectMode").classList.remove("active"); renderGraph();
     }
   });

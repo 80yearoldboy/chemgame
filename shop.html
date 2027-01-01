@@ -8,17 +8,19 @@
   <script defer src="data/functional-groups.js"></script>
   <script defer src="data/radicals.js"></script>
   <script defer src="data/importers.js"></script>
+  <script defer src="openchemlib/openchemlib_full.js"></script>
+  <script defer src="chem-core.js"></script>
   <script defer src="game.js"></script>
   <script defer src="shop.js"></script>
 </head>
 <body>
   <header class="topbar">
     <a class="brand" href="index.html"><span class="brand-mark">⬡</span> 分子斗场</a>
-    <nav><a href="index.html">实验室</a><a href="assemble.html">组装</a><a href="build.html">碳链构建</a><a class="active" href="shop.html">商店</a><a href="fight.html">闯关</a></nav>
+    <nav><a href="index.html">实验室</a><a href="assemble.html">组装</a><a href="build.html">碳链构建</a><a class="active" href="shop.html">商店</a><a href="stages.html">闯关</a></nav>
     <div class="top-actions"><span class="currency-mini">◈ <b id="shopCurrency"></b></span><label class="mode-control">显示模式 <button id="modeButton" class="button subtle"></button></label></div>
   </header>
   <main class="page-shell">
-    <section class="hero-panel compact"><div><p class="eyebrow">RESEARCH MARKET</p><h1>研究补给站</h1><p class="muted">购买官能团积木、试剂弹药和战斗工具；工具可配置到 Q / E / R / F 四个槽位。</p></div></section>
+    <section class="hero-panel compact"><div><p class="eyebrow">RESEARCH MARKET</p><h1>研究补给站</h1><p class="muted">购买官能团积木、试剂弹药和战斗工具；工具限购一次、永久解锁，可配置到 Q / E / R / F 四个槽位。</p></div></section>
     <div class="shop-layout">
       <div class="shop-main">
         <section class="panel"><div class="section-heading"><div><p class="eyebrow">STRUCTURE PARTS</p><h2>原子与官能团积木包</h2></div></div><p class="muted">积木工具箱可直接拖入原子与内置官能团；此处用于扩充可购买库存及外部导入商品。</p><div id="fragmentShop" class="shop-grid"></div></section>

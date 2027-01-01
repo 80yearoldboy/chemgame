@@ -96,8 +96,8 @@
       }).join("");
     const ammo = G.getAmmunition().filter(function (item) { return (slot.ammoInventory[item.id] || 0) > 0; })
       .map(function (item) { return '<div><span>' + G.escapeHtml(item.name) + '</span><b>×' + slot.ammoInventory[item.id] + '</b></div>'; }).join("");
-    const tools = G.getTools().filter(function (item) { return Number(slot.toolInventory[item.id]) > 0; })
-      .map(function (item) { return '<div><span>' + G.escapeHtml(item.name) + '</span><b>×' + slot.toolInventory[item.id] + '</b></div>'; }).join("");
+    const tools = G.getTools().filter(function (item) { return G.isToolOwned(item.id); })
+      .map(function (item) { return '<div><span>' + G.escapeHtml(item.name) + '</span><b>已解锁</b></div>'; }).join("");
     $("inventory").innerHTML = (fragments || ammo || tools) ? fragments + tools + ammo : '<p class="muted">背包还是空的，去商店补充库存吧。</p>';
   }
   function renderTools(slot) {
@@ -106,16 +106,16 @@
       return '<article class="shop-card"><div class="shop-card-head"><span class="item-icon">⚗</span><span class="price">' + tool.price + ' ◈</span></div>' +
         '<h3>' + G.escapeHtml(tool.name) + '</h3><p class="formula-line">' +
         (tool.type === "temperature" ? "温度 " + (tool.delta > 0 ? "+" : "") + tool.delta + "°C" : "保护气 " + G.escapeHtml(tool.gas)) +
-        ' · 冷却 ' + Math.round(tool.cooldown / 1000) + ' 秒</p><small class="muted">' + (owned ? "已拥有" : "未拥有") +
+        ' · 冷却 ' + Math.round(tool.cooldown / 1000) + ' 秒</p><small class="muted">' + (owned ? "已解锁 · 限购一次" : "未拥有 · 限购一次") +
         '</small><button class="button full-width" data-buy-tool="' + G.escapeHtml(tool.id) + '"' +
-        (owned ? " disabled" : "") + '>' + (owned ? "已拥有" : "购买") + '</button></article>';
+        (owned ? " disabled" : "") + '>' + (owned ? "已解锁" : "购买 · " + tool.price + ' ◈') + '</button></article>';
     }).join("");
   }
   function renderToolLoadout(slot) {
     const tools = G.getTools();
     $("toolSlots").innerHTML = slot.toolSlots.map(function (id, index) {
       const tool = tools.find(function (item) { return item.id === id; });
-      const options = tools.filter(function (item) { return Number(slot.toolInventory[item.id]) > 0; })
+      const options = tools.filter(function (item) { return G.isToolOwned(item.id); })
         .map(function (item) {
           return '<option value="' + G.escapeHtml(item.id) + '" ' + (id === item.id ? "selected" : "") + '>' +
             G.escapeHtml(item.name) + "</option>";

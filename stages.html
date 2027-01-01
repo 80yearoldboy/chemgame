@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>碳链远征 · 分子斗场</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="data/functional-groups.js"></script>
+  <script defer src="data/radicals.js"></script>
+  <script defer src="data/importers.js"></script>
+  <script defer src="openchemlib/openchemlib_full.js"></script>
+  <script defer src="chem-core.js"></script>
+  <script defer src="game.js"></script>
+  <script defer src="stages.js"></script>
+  <style>
+    .stage-shell { max-width: 1280px; }
+    .stage-legend { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 11px; color: var(--muted); }
+    .legend-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+    .legend-dot.carbon { background: var(--mint); }
+    .legend-dot.event { background: var(--amber); }
+    .legend-dot.traveler { background: var(--blue); }
+    .stage-map-scroll {
+      overflow-x: auto; border: 1px solid var(--border); border-radius: 14px;
+      background: radial-gradient(ellipse at 48% 48%, rgba(85,224,195,.055), transparent 62%), #0a1622;
+    }
+    .chain-map { display: block; width: 100%; min-width: 980px; height: auto; user-select: none; }
+    .chain-bond { stroke: #7fa7ba; stroke-width: 3.5; stroke-linecap: round; }
+    .chain-bond.locked { stroke: #3a5163; stroke-dasharray: 6 6; }
+    .chain-bond.done { stroke: var(--mint); }
+    .chain-branch { stroke: #6b92a6; stroke-width: 2.4; stroke-linecap: round; }
+    .chain-branch.used { stroke: #3e5666; }
+    .carbon-node { cursor: pointer; }
+    .carbon-node .halo { fill: rgba(85,224,195,.07); stroke: rgba(85,224,195,.28); stroke-width: 1.5; }
+    .carbon-node.done .halo { fill: rgba(85,224,195,.16); stroke: rgba(85,224,195,.65); }
+    .carbon-node.current .halo { fill: rgba(251,191,36,.12); stroke: var(--amber); stroke-width: 2.4; }
+    .carbon-node.locked .halo { fill: rgba(120,150,170,.04); stroke: rgba(120,150,170,.18); }
+    .carbon-node .core { fill: #102634; stroke: var(--mint); stroke-width: 2.2; }
+    .carbon-node.done .core { fill: var(--mint); stroke: #0b1d29; }
+    .carbon-node.locked .core { fill: #182735; stroke: #4d6475; }
+    .carbon-node.boss .core { stroke: var(--danger); }
+    .carbon-node.boss.done .core { fill: var(--danger); }
+    .carbon-node:hover .halo, .carbon-node.selected .halo { stroke-width: 2.8; }
+    .carbon-index { font: 700 10px Inter, "Segoe UI", sans-serif; fill: var(--muted); text-anchor: middle; }
+    .carbon-name { font: 600 11px Inter, "Microsoft YaHei", sans-serif; fill: #b7c8d6; text-anchor: middle; }
+    .carbon-node.locked .carbon-name { fill: #5e7384; }
+    .carbon-stars { font: 700 10px Inter, sans-serif; fill: var(--amber); text-anchor: middle; letter-spacing: 1px; }
+    .event-node { cursor: pointer; }
+    .event-node .atom-bg { fill: #2a2115; stroke: rgba(251,191,36,.55); stroke-width: 1.8; }
+    .event-node.used .atom-bg { fill: #152330; stroke: rgba(145,166,184,.35); }
+    .event-node .atom-label { font: 800 14px Inter, sans-serif; fill: var(--amber); text-anchor: middle; dominant-baseline: central; }
+    .event-node.used .atom-label { fill: var(--muted); }
+    .event-node .event-hint { font: 600 10px Inter, "Microsoft YaHei", sans-serif; fill: #d8b46a; text-anchor: middle; }
+    .event-node.used .event-hint { fill: #5f7485; }
+    .event-node.pulse .pulse-ring { animation: stagePulse 1.9s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+    @keyframes stagePulse { 0%,100% { opacity: .25; transform: scale(1); } 50% { opacity: .8; transform: scale(1.32); } }
+    .traveler { filter: drop-shadow(0 0 9px rgba(85,224,195,.55)); }
+    .traveler .suit { fill: var(--blue); stroke: #dbe7ff; stroke-width: 1.2; }
+    .traveler .visor { fill: #0b1a28; stroke: var(--mint); stroke-width: 1.3; }
+    .traveler .badge { fill: var(--mint); }
+    .map-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; flex-wrap: wrap; }
+    .stage-detail-grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 20px; }
+    .stage-detail-panel, .stage-log-panel { margin-bottom: 0; min-height: 265px; }
+    .stage-detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+    .stage-detail-head h2 { margin: 4px 0 0; }
+    .stage-badge { padding: 5px 9px; border-radius: 7px; font-size: 10px; font-weight: 800; letter-spacing: .08em; background: rgba(85,224,195,.12); color: var(--mint); }
+    .stage-badge.boss { background: rgba(251,113,133,.14); color: #ff9bab; }
+    .stage-badge.event { background: rgba(251,191,36,.14); color: var(--amber); }
+    .stage-detail-body { display: grid; grid-template-columns: 150px 1fr; gap: 16px; align-items: center; }
+    .stage-detail-body .molecule-graphic { height: 105px; border-radius: 10px; }
+    .stage-meta { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 14px; }
+    .stage-meta span { padding: 4px 8px; font-size: 10px; border-radius: 6px; background: rgba(255,255,255,.05); color: #b7c8d6; }
+    .stage-event-card { display: flex; align-items: center; gap: 16px; padding: 15px; border: 1px solid rgba(251,191,36,.28); border-radius: 12px; background: rgba(251,191,36,.05); }
+    .stage-event-symbol { width: 56px; height: 56px; flex: none; display: grid; place-items: center; border-radius: 14px; font-size: 26px; font-weight: 800; color: var(--amber); border: 1px solid rgba(251,191,36,.45); background: #221c13; }
+    .stage-event-card p { font-size: 12px; line-height: 1.6; margin: 6px 0 0; }
+    .event-log { display: grid; gap: 8px; max-height: 230px; overflow-y: auto; }
+    .event-log-item { padding: 9px 11px; border: 1px solid var(--border); border-radius: 9px; background: rgba(8,18,28,.55); font-size: 11px; line-height: 1.5; }
+    .event-log-item strong { color: var(--mint); }
+    .event-log-item.radical strong { color: var(--amber); }
+    .event-log-item.hazard strong { color: var(--danger); }
+    .event-log-item time { display: block; margin-top: 3px; color: var(--muted); font-size: 9px; }
+    .side-challenge-panel { margin-top: 20px; border-color: rgba(167,139,250,.32); background: linear-gradient(120deg, rgba(167,139,250,.07), rgba(8,18,28,.6) 55%); }
+    .side-challenge-panel .stage-badge { background: rgba(167,139,250,.16); color: #ddd6fe; }
+    .side-challenge-body { display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; }
+    .side-challenge-body > div:first-child { flex: 1 1 380px; min-width: 0; }
+    .side-challenge-body p { max-width: 720px; font-size: 12px; line-height: 1.65; margin: 0; }
+    .side-challenge-body .stage-meta { margin: 10px 0 0; }
+    @media (max-width: 900px) { .stage-detail-grid { grid-template-columns: 1fr; } }
+    @media (max-width: 680px) {
+      .stage-detail-body { grid-template-columns: 1fr; }
+      .stage-detail-body .molecule-graphic { height: 80px; }
+      .stage-legend { gap: 8px; }
+    }
+  </style>
+</head>
+<body class="stages-page">
+  <header class="topbar">
+    <a class="brand" href="index.html"><span class="brand-mark">⬡</span> 分子斗场</a>
+    <nav><a href="index.html">实验室</a><a href="assemble.html">组装</a><a href="build.html">碳链构建</a><a href="shop.html">商店</a><a class="active" href="stages.html">闯关</a></nav>
+    <div class="top-actions"><span class="currency-mini">◈ <b id="stageCurrency"></b></span><label class="mode-control">显示模式 <button id="modeButton" class="button subtle"></button></label></div>
+  </header>
+  <main class="page-shell stage-shell">
+    <section class="hero-panel compact">
+      <div><p class="eyebrow">CARBON CHAIN EXPEDITION</p><h1>碳链<span>远征</span></h1>
+      <p class="muted">沿键线式碳链推进：每一个碳是一座关卡，支链上的杂原子是随机事件（道具、自由基与研究经费）。</p></div>
+      <div class="hero-actions"><a class="button primary" id="enterStageBtn" href="fight.html?stage=1">进入当前关卡</a><a class="button" href="shop.html">配置补给</a></div>
+    </section>
+
+    <section class="panel stage-map-panel">
+      <div class="section-heading">
+        <div><p class="eyebrow">STAGE MAP</p><h2>键线式反应路径 <span id="stageProgress" class="count-pill"></span></h2></div>
+        <div class="stage-legend">
+          <span><i class="legend-dot carbon"></i>碳 · 关卡</span>
+          <span><i class="legend-dot event"></i>杂原子 · 随机事件</span>
+          <span><i class="legend-dot traveler"></i>实验员</span>
+        </div>
+      </div>
+      <div class="stage-map-scroll">
+        <svg id="chainMap" class="chain-map" viewBox="0 0 1220 430" role="img" aria-label="键线式碳链关卡地图"></svg>
+      </div>
+      <div class="map-footer">
+        <div id="mapStatus" class="status-text"></div>
+        <button id="resetMapBtn" class="button subtle small" type="button">重置地图事件</button>
+      </div>
+    </section>
+
+    <div class="stage-detail-grid">
+      <section id="nodePanel" class="panel stage-detail-panel"></section>
+      <section class="panel stage-log-panel">
+        <div class="section-heading"><div><p class="eyebrow">EXPEDITION LOG</p><h2>远征记录</h2></div></div>
+        <div id="eventLog" class="event-log"></div>
+      </section>
+    </div>
+
+    <section class="panel side-challenge-panel">
+      <div class="section-heading">
+        <div><p class="eyebrow">SIDE CHALLENGE · OFF MAINLINE</p><h2>支线试炼 · 随机复杂分子</h2></div>
+        <span class="stage-badge">主线之外</span>
+      </div>
+      <div class="side-challenge-body">
+        <div>
+          <p class="muted">每次由 AI 现场生成一座复杂有机分子对手（AI 不可用时自动回退本地结构生成器）。本试炼独立于碳链主线：不占用碳节点、不计入关卡星级与解锁进度，可随时反复挑战并保存战利品。</p>
+          <div id="randomChallengeStats" class="stage-meta"></div>
+        </div>
+        <div class="toolbar"><a id="randomChallengeBtn" class="button primary" href="fight.html?stage=random">进入随机挑战</a></div>
+      </div>
+    </section>
+  </main>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
