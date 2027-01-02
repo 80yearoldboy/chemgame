@@ -90,6 +90,35 @@ export default {
       }
     }
 
+    // NCI/CADD CACTUS Chemical Identifier Resolver 同源代理：PubChem 备用源，
+    // 仅允许转发到 cactus.nci.nih.gov 的 /chemical/structure/ 路径，避免开放代理。
+    if (url.pathname === "/api/cactus") {
+      const target = url.searchParams.get("url") || "";
+      const allowed = /^https:\/\/cactus\.nci\.nih\.gov\/chemical\/structure\/[A-Za-z0-9\-_.~%()'\*+,;:@!$&=\/]+$/.test(target);
+      if (!allowed) {
+        return new Response(JSON.stringify({ error: "Invalid CACTUS URL" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" }
+        });
+      }
+      try {
+        const upstream = await fetch(target, { headers: { "Accept": "text/plain" } });
+        const text = await upstream.text();
+        return new Response(text, {
+          status: upstream.status,
+          headers: {
+            "Content-Type": "text/plain; charset=UTF-8",
+            "Cache-Control": upstream.ok ? "public, max-age=86400" : "no-store"
+          }
+        });
+      } catch (err) {
+        return new Response(JSON.stringify({ error: err.message }), {
+          status: 502,
+          headers: { "Content-Type": "application/json" }
+        });
+      }
+    }
+
     // 其他请求交给 Pages 静态资源
     return env.ASSETS.fetch(request);
   }

@@ -141,10 +141,11 @@ python3 -m http.server 8080
 实现细节：
 
 - **限流**：请求经串行队列（`pubchemEnqueue`），最小间隔 320 ms，符合 PubChem 每秒不超过 5 次请求的建议；
-- **超时与冷却**：单次请求 4.5 秒（同义词 3.5 秒）超时；连续失败后进入 30 秒冷却，期间直接走本地命名，避免界面卡顿；
+- **超时与冷却**：单次请求 4.5 秒（同义词 3.5 秒）超时；连续失败后进入 30 秒冷却，期间自动切换 CACTUS 备用源，避免界面卡顿；
 - **缓存**：结果写入 `localStorage` 的 `chemgame.pubchemNames.v2`（命中缓存 30 天，404 负缓存 1 天），同一结构不会重复请求；命中时还会校验英文 IUPAC 名与分子式的逻辑一致性（如三嗪三胺英文名不得用于 C4H8N8）；`ChemGame.clearPubChemCache()` 可清空；
 - **代理**：请求尝试顺序为「配置的外部数据代理 `API_BASE_URL`（若已设置）→ 直连 `pubchem.ncbi.nlm.nih.gov` → 同源 `/api/pubchem`（线上 Cloudflare Pages，由 `_worker.js` 转发，仅白名单允许 PubChem `/rest/pug/` 路径）」；未配置代理时直接请求 PubChem（PUG REST 支持跨域 GET）；
-- **战斗产物**：`buildReactionProduct()` 在 OCL 规范化后用 `enrichProductWithPubChem()` 覆盖 `iupacName` / `systematicName`，`namingSource` 标记为 `PubChem` 或 `OpenChemLib`；
+- **CACTUS 备用源**：PubChem 请求失败（HTTP 503/限流/网络不稳）或处于冷却期时，自动切换 NCI/CADD CACTUS Chemical Identifier Resolver（`https://cactus.nci.nih.gov/chemical/structure/{id}/{op}`，支持 `iupac_name` / `formula` / `smiles` / `names`）：命名路径按 SMILES 取英文 IUPAC 名并用 `formula` 校验结构一致；名称搜索路径把名称解析为 SMILES 后走本地 OCL 过滤与命名链（结果来源标记 `CACTUS`，同样支持外部代理与同源 `/api/cactus` 白名单代理）。CACTUS 无中文数据，中文名由本地规则 / 英文翻译规则 / AI 批量翻译生成；分子式列举同分异构体（`fastformula`）为 PubChem 独有能力，不可用时仍回退本地已收录条目；
+- **战斗产物**：`buildReactionProduct()` 在 OCL 规范化后用 `enrichProductWithPubChem()` 覆盖 `iupacName` / `systematicName`，`namingSource` 标记为 `PubChem`、`CACTUS` 或 `OpenChemLib`；
 - **SMILES 词法预检与修复**：`ChemCore.validateSmilesSyntax()` 在渲染/分析前做纯字符串词法检查（裸原子仅允许 B/C/N/O/P/S/F/Cl/Br/I 与芳香小写元素，H 只能出现在 `[ ]` 内），拦截 LLM 把结构简式片段（如 `C6H5`、`CH3`）混入 SMILES 的非法串；`repairCondensedTokensInSmiles()` 会把常见混入 token 修复为合法片段（`C6H5` → 自动避让环号的苯环、`COOH` → `C(=O)O`、`CH3/CH2` → `C`、`OH` → `O`、`NH2` → `N`），并闭合 AI 漏写的悬空环号；修复串仍须通过 OCL 解析与分子式匹配才被采用，无法解析的产物会丢弃非法 `smiles` 并回退结构简式展示，不再出现 OCL `unknown element label` / `dangling ring closure` 报错刷屏。
 
 关键约束：

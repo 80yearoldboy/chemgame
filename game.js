@@ -3236,6 +3236,7 @@
   function clearPubChemCache() {
     pubchemCache = {};
     pubchemCooldownUntil = 0;
+    cactusCooldownUntil = 0;
     try { localStorage.removeItem(PUBCHEM_CACHE_KEY); } catch (_) { }
   }
   /* 英文 IUPAC 名与分子式的逻辑校验：防止三聚氰胺的英文名/同义名被套到
@@ -3330,6 +3331,86 @@
     return run;
   }
 
+  /* ===== NCI/CADD CACTUS Chemical Identifier Resolver（备用结构/命名服务）=====
+     PubChem 503/限流/网络不稳时自动切换：https://cactus.nci.nih.gov/chemical/structure/{id}/{op}
+     常用 op：smiles / iupac_name / formula / names。
+     注意：未知结构返回 HTTP 500 且 body 为 HTML，需按内容判断视为"未收录"。 */
+  const CACTUS_BASE = "https://cactus.nci.nih.gov/chemical/structure";
+  const CACTUS_MIN_INTERVAL = 400;
+  const CACTUS_TIMEOUT_MS = 6000;
+  const CACTUS_COOLDOWN_MS = 30000;
+  let cactusQueue = Promise.resolve();
+  let cactusLastRequestAt = 0;
+  let cactusCooldownUntil = 0;
+
+  function cactusEnqueue(task) {
+    const run = cactusQueue.then(function () {
+      const wait = CACTUS_MIN_INTERVAL - (Date.now() - cactusLastRequestAt);
+      return (wait > 0 ? new Promise(function (resolve) { setTimeout(resolve, wait); }) : Promise.resolve())
+        .then(function () {
+          cactusLastRequestAt = Date.now();
+          return task();
+        });
+    });
+    cactusQueue = run.catch(function () { });
+    return run;
+  }
+
+  /* CACTUS 文本请求：与 PubChem 相同的尝试顺序（外部数据代理 → 直连 → 同源 /api/cactus）。
+     返回非空纯文本；HTML（404 页面）或空响应视为"未收录"（err.status = 404）。 */
+  function cactusFetchText(identifier, op, timeoutMs) {
+    const target = CACTUS_BASE + "/" + encodeURIComponent(identifier) + "/" + op;
+    const attempts = [];
+    const base = StorageAdapter.getApiBaseUrl();
+    if (base) {
+      attempts.push(base + (base.indexOf("?") >= 0 ? "&" : "?") + "url=" + encodeURIComponent(target));
+    }
+    attempts.push(target);
+    try {
+      const origin = (typeof location !== "undefined" && location.origin) || "";
+      if (/^https:\/\//.test(origin) && !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) {
+        attempts.push(origin + "/api/cactus?url=" + encodeURIComponent(target));
+      }
+    } catch (_) { }
+    const timeout = Math.max(1200, Number(timeoutMs) || CACTUS_TIMEOUT_MS);
+
+    function tryAt(index) {
+      if (index >= attempts.length) return Promise.reject(new Error("CACTUS 请求失败"));
+      const controller = new AbortController();
+      const timer = setTimeout(function () { controller.abort(); }, timeout);
+      return fetch(attempts[index], {
+        method: "GET",
+        headers: { "Accept": "text/plain" },
+        signal: controller.signal
+      }).then(function (res) {
+        if (!res.ok) {
+          const e = new Error("CACTUS HTTP " + res.status);
+          e.status = res.status;
+          throw e;
+        }
+        return res.text();
+      }).then(function (text) {
+        const trimmed = String(text || "").trim();
+        if (!trimmed || /^<(!DOCTYPE|html|h1|\?xml)/i.test(trimmed)) {
+          const e = new Error("CACTUS 未收录该结构");
+          e.status = 404;
+          throw e;
+        }
+        return trimmed;
+      }).catch(function (err) {
+        // 与 PubChem 相同：只有最后一次尝试（直连）的 404 才视为"未收录"
+        if (err && err.status === 404 && index === attempts.length - 1) throw err;
+        return tryAt(index + 1);
+      }).finally(function () { clearTimeout(timer); });
+    }
+    return tryAt(0);
+  }
+
+  function cactusFirstLine(text) {
+    const line = String(text || "").trim().split("\n")[0].trim();
+    return line;
+  }
+
   /* 比较本地 OCL 分子式与 PubChem MolecularFormula 的元素计数（忽略末尾电荷）。 */
   function pubchemFormulaMatches(localFormula, remoteFormula) {
     const clean = function (value) {
@@ -3417,8 +3498,7 @@
     const opts = options || {};
     const smi = String(canonicalSmiles || "").trim();
     if (!smi) return { ok: false, reason: "缺少 SMILES" };
-    if (Date.now() < pubchemCooldownUntil) return { ok: false, reason: "PubChem 暂时不可用" };
-
+    // 缓存与来源无关，PubChem 冷却期间仍可命中
     const cached = pubchemCacheGet(smi);
     if (cached) {
       if (cached.miss) return { ok: false, reason: "PubChem 未收录", cached: true };
@@ -3433,11 +3513,18 @@
           }
         }
         return {
-          ok: true, source: "PubChem", cid: cached.cid || 0,
+          ok: true, source: cached.source || "PubChem", cid: cached.cid || 0,
           iupacName: cached.iupacName, formula: cached.formula || formula || "",
           chineseName: chineseName, cached: true
         };
       }
+    }
+
+    // PubChem 冷却期间：直接切换 NCI/CADD CACTUS 备用源
+    if (Date.now() < pubchemCooldownUntil) {
+      const cactus = await lookupCactusNaming(smi, formula).catch(function () { return null; });
+      if (cactus && cactus.ok) return cactus;
+      return { ok: false, reason: "PubChem 暂时不可用", cached: false };
     }
 
     const path = "/compound/smiles/" + encodeURIComponent(smi) +
@@ -3452,7 +3539,10 @@
         pubchemCacheSet(smi, { miss: true, fetchedAt: Date.now() });
         return { ok: false, reason: "PubChem 未收录该结构" };
       }
+      // PubChem 请求失败（503/限流/网络不稳）：切换 NCI/CADD CACTUS 备用源
       pubchemCooldownUntil = Date.now() + PUBCHEM_COOLDOWN_MS;
+      const cactus = await lookupCactusNaming(smi, formula).catch(function () { return null; });
+      if (cactus && cactus.ok) return cactus;
       return { ok: false, reason: "PubChem 请求失败：" + (err && err.message || err) };
     }
 
@@ -3488,6 +3578,82 @@
       ok: true, source: "PubChem", cid: cid, iupacName: iupacName,
       formula: entry.formula, chineseName: chineseName, cached: false
     };
+  }
+
+  /* CACTUS 备用命名：PubChem 不可用（503/限流/冷却）时按 SMILES 取英文 IUPAC 名与分子式。
+     CACTUS 无中文数据，中文名由本地映射规则 / 英文翻译规则生成，其余交由调用方 AI 翻译兜底。 */
+  async function lookupCactusNaming(canonicalSmiles, formula) {
+    const smi = String(canonicalSmiles || "").trim();
+    if (!smi) return { ok: false, reason: "缺少 SMILES" };
+    if (Date.now() < cactusCooldownUntil) return { ok: false, reason: "CACTUS 暂时不可用" };
+
+    let iupacName = "", remoteFormula = "";
+    try {
+      iupacName = await cactusEnqueue(function () {
+        return cactusFetchText(smi, "iupac_name", CACTUS_TIMEOUT_MS);
+      });
+    } catch (err) {
+      if (err && err.status === 404) return { ok: false, reason: "CACTUS 未收录该结构" };
+      cactusCooldownUntil = Date.now() + CACTUS_COOLDOWN_MS;
+      return { ok: false, reason: "CACTUS 请求失败：" + (err && err.message || err) };
+    }
+    try {
+      remoteFormula = await cactusEnqueue(function () {
+        return cactusFetchText(smi, "formula", CACTUS_TIMEOUT_MS);
+      });
+    } catch (_) { remoteFormula = ""; }
+
+    const name = cactusFirstLine(iupacName);
+    if (!name) return { ok: false, reason: "CACTUS 未返回名称" };
+    const f = String(remoteFormula || "").trim().replace(/[+\-]\d*$/, "");
+    if (f && formula && !pubchemFormulaMatches(formula, f)) {
+      return { ok: false, reason: "CACTUS 命中结构分子式不符：" + f };
+    }
+    const effectiveFormula = f || formula || "";
+
+    const core = window.ChemCore;
+    let chineseName = "";
+    if (core && typeof core.findChineseNameByIupac === "function") {
+      chineseName = core.findChineseNameByIupac(name, effectiveFormula) || "";
+    }
+    if (!chineseName && core && typeof core.translateEnglishIupacToChinese === "function") {
+      const translated = core.translateEnglishIupacToChinese(name, effectiveFormula);
+      if (translated && validateNameFormulaConsistency(translated, effectiveFormula, smi).valid) {
+        chineseName = translated;
+      }
+    }
+    if (chineseName && !validateNameFormulaConsistency(chineseName, effectiveFormula, smi).valid) {
+      chineseName = "";
+    }
+
+    // 复用 PubChem 命名缓存（同键按 SMILES），下次直接命中
+    pubchemCacheSet(smi, {
+      cid: 0, iupacName: name, formula: effectiveFormula,
+      chineseName: chineseName, title: "", fetchedAt: Date.now(), source: "CACTUS"
+    });
+    return {
+      ok: true, source: "CACTUS", cid: 0, iupacName: name,
+      formula: effectiveFormula, chineseName: chineseName, cached: false
+    };
+  }
+
+  /* CACTUS 名称 → SMILES（不支持中文）：供名称搜索在 PubChem 失败时兜底，
+     得到的 SMILES 再走 searchCompoundsBySmiles 的完整过滤与命名链。 */
+  async function lookupCactusSmilesForName(name) {
+    const q = String(name || "").trim();
+    if (!q || /[\u3400-\u9fff]/.test(q)) return "";
+    if (Date.now() < cactusCooldownUntil) return "";
+    try {
+      const smiles = await cactusEnqueue(function () {
+        return cactusFetchText(q, "smiles", CACTUS_TIMEOUT_MS);
+      });
+      return cactusFirstLine(smiles);
+    } catch (err) {
+      if (!(err && err.status === 404)) {
+        cactusCooldownUntil = Date.now() + CACTUS_COOLDOWN_MS;
+      }
+      return "";
+    }
   }
 
   /* ================= 化合物搜索 =================
@@ -3545,6 +3711,7 @@
     iupacTranslationCache = {};
     pubchemCache = {};
     pubchemCooldownUntil = 0;
+    cactusCooldownUntil = 0;
     compoundSearchCache = {};
     [
       "chemgame.iupacTranslation.v1", "chemgame.iupacTranslation.v2",
@@ -3906,7 +4073,7 @@
               chineseName = pc.chineseName || "";
             }
           }
-          source = "PubChem";
+          source = pc.source || "PubChem";
         }
       } catch (_) { }
     }
@@ -3947,6 +4114,27 @@
         } else {
           networkError = err && err.message || String(err);
           pubchemCooldownUntil = Date.now() + PUBCHEM_COOLDOWN_MS;
+        }
+      }
+    }
+    // PubChem 失败/未收录时切换 NCI/CADD CACTUS：名称 → SMILES，再走完整过滤与命名链
+    if (!results.length && !hasChinese) {
+      const cactusSmiles = await lookupCactusSmilesForName(name).catch(function () { return ""; });
+      if (cactusSmiles) {
+        const via = await searchCompoundsBySmiles(cactusSmiles);
+        if (via && via.ok && via.results && via.results.length) {
+          await translateIupacNamesBatchWithAI(via.results);
+          if (!via.results[0].chineseName) {
+            const local = findLocalCompoundsByName(name, false);
+            const hit = (local.exact.length ? local.exact : local.partial)[0];
+            if (hit && hit.chineseName &&
+                validateNameFormulaConsistency(hit.chineseName, via.results[0].formula, via.results[0].smiles).valid) {
+              via.results[0].chineseName = hit.chineseName;
+            }
+          }
+          via.message = "已按名称查询到化合物（CACTUS 解析）";
+          via.cactusFallback = true;
+          return via;
         }
       }
     }
