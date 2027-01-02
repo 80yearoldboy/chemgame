@@ -919,10 +919,14 @@
   }
 
   // OpenChemLib's editor parser only accepts part of SMARTS; match built-ins against its molecular graph.
+  /* 返回 { names: [...], counts: { 名称: 出现次数 } }。
+     counts 用于组装页导入校验：化合物需要几个某官能团积木。 */
   function detectFunctionalGroups(mol, canonicalSmiles) {
     const groups = [];
+    const counts = {};
     const add = function (name) {
       if (groups.indexOf(name) < 0) groups.push(name);
+      counts[name] = (counts[name] || 0) + 1;
     };
     const atoms = [];
     for (let i = 0; i < mol.getAllAtoms(); i++) {
@@ -1064,7 +1068,7 @@
       if (rings && rings.getSize()) add("脂环烃");
       else add("烷烃");
     }
-    return groups;
+    return { names: groups, counts: counts };
   }
 
   function analyzeSmiles(smiles, options) {
@@ -1122,7 +1126,9 @@
         };
       }
 
-      const groups = detectFunctionalGroups(mol, canonicalSmiles);
+      const groupDetection = detectFunctionalGroups(mol, canonicalSmiles);
+      const groups = groupDetection.names;
+      const groupCounts = groupDetection.counts;
       // 三嗪衍生物（含 Kekulé / 互变异构画法）补充官能团标注，便于界面展示与属性估算
       const triazineInfo = detectTriazineDerivative({
         ok: true, canonicalSmiles: canonicalSmiles, formula: formula, rings: rings, mol: mol
@@ -1147,7 +1153,7 @@
         molWeight: molWeight, svg: svg, descriptors: {}, rings: rings,
         aromaticRings: aromaticRings, ringSizes: ringSizes,
         ringSubstituents: ringSubstituents, matchedSmarts: groups.slice(),
-        functionalGroups: groups,
+        functionalGroups: groups, functionalGroupCounts: groupCounts,
         radicalElectrons: electrons.radicalElectrons, netCharge: electrons.netCharge,
         hasMetal: electrons.hasMetal,
         isRadical: electrons.radicalElectrons > 0, isIon: electrons.netCharge !== 0

@@ -23,9 +23,72 @@
   function getUsedGroupCount(id) {
     return graph.nodes.filter(function (n) { return n.type === "group" && n.groupId === id; }).length;
   }
+  /* 原子积木已改为免费无限使用（氢按剩余价自动补全），不再受储备约束 */
+  /* ============ 拼装草稿持久化：切到商店购买后返回，画布结构不丢失 ============ */
+  const DRAFT_PREFIX = "chemgame.assembleDraft.";
+  function draftKey() {
+    try {
+      const state = G.StorageAdapter.read();
+      return DRAFT_PREFIX + ((state && state.activeSlotId) || "slot_1");
+    } catch (_) { return null; }
+  }
+  function saveDraft() {
+    const key = draftKey();
+    if (!key) return;
+    try {
+      const draft = {
+        editorMode: editorMode,
+        graph: editorMode === "blocks" ? graph : { nodes: [], edges: [] },
+        oclSmiles: editorMode === "ocl" && oclEditor ? oclEditor.getSmiles() : ""
+      };
+      if ((!draft.graph || !draft.graph.nodes.length) && !draft.oclSmiles) localStorage.removeItem(key);
+      else localStorage.setItem(key, JSON.stringify(draft));
+    } catch (_) { /* 存储不可用时静默降级 */ }
+  }
+  function clearDraft() {
+    const key = draftKey();
+    if (key) { try { localStorage.removeItem(key); } catch (_) { } }
+  }
+  function restoreDraft() {
+    const key = draftKey();
+    if (!key) return null;
+    let draft = null;
+    try { draft = JSON.parse(localStorage.getItem(key) || "null"); } catch (_) { }
+    if (!draft) return null;
+    if (draft.editorMode === "blocks" && draft.graph && Array.isArray(draft.graph.nodes) && draft.graph.nodes.length) {
+      graph = { nodes: draft.graph.nodes, edges: Array.isArray(draft.graph.edges) ? draft.graph.edges : [] };
+      selectedNodeId = null;
+      connectFrom = null;
+      editorMode = "blocks";
+      $("oclEditorPanel").hidden = true;
+      $("blockEditorPanel").hidden = false;
+      $("editorHeading").textContent = "积木编辑器";
+      $("toggleEditor").textContent = "切换到 OpenChemLib 编辑器";
+      return "已恢复上次未保存的拼装结构";
+    }
+    if (draft.editorMode === "ocl" && draft.oclSmiles && oclEditor) {
+      oclEditor.setSmiles(draft.oclSmiles);
+      return "已恢复上次未保存的结构";
+    }
+    return null;
+  }
+  /* 材料不足时的统一引导：询问一次是否立刻前往商店（画布已持久化，返回不丢） */
+  function askGoShop(message) {
+    if (window.confirm(message + "\n\n是否立刻前往商店购买？（当前拼装结构已自动保存，购买后返回不会丢失）")) {
+      location.href = "shop.html";
+    }
+  }
   function setStatus(message, kind) {
     $("assemblyStatus").textContent = message;
     $("assemblyStatus").className = "status-text" + (kind ? " " + kind : "");
+  }
+  function getCurrency() {
+    const slot = G.StorageAdapter.getActiveSlot();
+    return Number(slot && slot.currency) || 0;
+  }
+  function renderCurrency() {
+    const el = $("assembleCurrency");
+    if (el) el.textContent = getCurrency();
   }
   function graphFromSmiles(smiles) {
     const parsed = G.parseSmilesToGraph(smiles);
@@ -85,6 +148,7 @@
     $("retryAnalysis").hidden = true;
     $("previewContent").innerHTML = '<p class="muted">结构已更改，请重新分析。</p>';
     $("analysisStatus").textContent = "尚未分析";
+    saveDraft();
   }
   function addTool(container, type, symbol, name) {
     const item = document.createElement("button");
@@ -105,11 +169,13 @@
       if (!owned) badge = "未拥有 · 商店购买";
       else if (isFreeGroup(symbol)) badge = "免费 · ∞";
       else badge = "剩余 " + Math.max(0, limit - used) + "/" + limit;
+    } else {
+      badge = "免费 · ∞";
     }
     item.innerHTML = '<strong>' + G.escapeHtml(name) + '</strong><small>' +
       G.escapeHtml(type === "atom" ? symbol : (G.GROUP_TEMPLATES.find(function (group) { return group.id === symbol; }).formulaContribution)) +
-      '</small>' + (type === "group" ? '<small class="source-badge">' + sourceName + '</small>' +
-        '<small class="ownership-badge">' + G.escapeHtml(badge) + '</small>' : "");
+      '</small>' + (type === "group" ? '<small class="source-badge">' + sourceName + '</small>' : '') +
+      '<small class="ownership-badge">' + G.escapeHtml(badge) + '</small>';
     item.addEventListener("dragstart", function (event) {
       if (!available) { event.preventDefault(); return; }
       event.dataTransfer.setData("application/x-chemgame-block", JSON.stringify({ type: type, id: symbol }));
@@ -132,7 +198,7 @@
       }
       const limit = getGroupLimit(id);
       if (getUsedGroupCount(id) >= limit) {
-        G.toast("该官能团固定库存已用完，不能继续添加", "error");
+        askGoShop("该官能团固定库存已用完，请到商店购买补充");
         return;
       }
     }
@@ -151,6 +217,7 @@
     invalidateAnalysis();
     renderGraph();
     renderTools();
+    renderCurrency();
   }
   function blockCoordinates(event) {
     const rect = $("assemblyCanvas").getBoundingClientRect();
@@ -259,6 +326,7 @@
     invalidateAnalysis();
     renderGraph();
     renderTools();
+    renderCurrency();
   }
   function duplicateSelected() {
     const node = graph.nodes.find(function (item) { return item.id === selectedNodeId; });
@@ -269,7 +337,7 @@
         return;
       }
       if (getUsedGroupCount(node.groupId) >= getGroupLimit(node.groupId)) {
-        G.toast("该官能团固定库存已用完，不能复制", "error");
+        askGoShop("该官能团固定库存已用完，请到商店购买补充");
         return;
       }
     }
@@ -279,6 +347,7 @@
     invalidateAnalysis();
     renderGraph();
     renderTools();
+    renderCurrency();
   }
   function clearCanvas(reset) {
     graph = { nodes: [], edges: [] };
@@ -296,7 +365,7 @@
     $("saveMolecule").disabled = true;
     $("retryAnalysis").hidden = true;
     try {
-      let formula, smiles, fragments, moleculeGraph;
+      let formula, smiles, fragments, moleculeGraph, groupCounts = {};
       if (editorMode === "ocl") {
         const editorSmiles = oclEditor && oclEditor.getSmiles();
         if (!editorSmiles) throw new Error("请先在 OpenChemLib 编辑器中绘制或粘贴一个分子结构");
@@ -305,6 +374,7 @@
         if (!structure || !structure.ok) throw new Error("OpenChemLib 无法解析当前结构，请检查价键或 SMILES");
         formula = structure.formula;
         smiles = structure.canonicalSmiles;
+        groupCounts = structure.functionalGroupCounts || {};
         fragments = [];
         moleculeGraph = { nodes: [], edges: [] };
       } else {
@@ -354,12 +424,14 @@
     try {
       G.saveMolecule(analyzedMolecule);
       G.restoreFixedInventory();
+      clearDraft();
       analyzedMolecule = null;
       $("saveMolecule").disabled = true;
       $("analysisStatus").textContent = "分子已保存，固定库存已恢复";
       $("analysisStatus").className = "status-text success";
       G.toast("分子已保存到分子库");
       renderTools();
+      renderCurrency();
     } catch (error) { G.toast(error.message, "error"); }
   }
 
@@ -437,6 +509,14 @@
     if (!item || !item.smiles) return;
     const smiles = item.smiles;
     const label = item.chineseName || item.iupacName || item.formula || smiles;
+    /* 导入校验：结构合法性（无机物 / 自由基 / 离子 / 金属 / 不含碳会被拒绝） */
+    const check = G.checkImportRequirements(smiles);
+    if (!check.ok) {
+      const reason = check.reason || "无法载入该结构";
+      G.toast("无法载入：" + reason, "error");
+      setStatus("导入被拒绝：" + reason, "error");
+      return;
+    }
     if (editorMode === "ocl" && oclEditor) {
       oclEditor.setSmiles(smiles);
       setStatus("已载入搜索结果：" + label);
@@ -562,9 +642,12 @@
     }
   }
 
+  const restoredMessage = restoreDraft();
   renderTools();
   renderGraph();
+  renderCurrency();
   showMode();
+  if (restoredMessage) setStatus(restoredMessage);
   $("assemblyCanvas").addEventListener("dragover", function (event) { event.preventDefault(); });
   $("assemblyCanvas").addEventListener("drop", function (event) {
     event.preventDefault();
@@ -644,5 +727,5 @@
       connecting = false; connectFrom = null; $("connectMode").classList.remove("active"); renderGraph();
     }
   });
-  window.addEventListener("chemgame:updated", function () { showMode(); renderTools(); });
+  window.addEventListener("chemgame:updated", function () { showMode(); renderTools(); renderCurrency(); });
 }());

@@ -128,6 +128,13 @@
     }).join("");
   }
   function renderDataSources() {
+    /* data/importers.js 缺失或未定义时降级展示，避免整个商店面板报错 */
+    if (!Importers || typeof Importers.sourcesStatus !== "function") {
+      $("dataSourceCount").textContent = "外部数据模块未加载";
+      $("dataSourceStatus").innerHTML = '<div class="muted">外部数据导入模块（data/importers.js）未加载，仅提供内置官能团与自由基。</div>';
+      $("externalListings").innerHTML = '<p class="muted">外部数据导入不可用。</p>';
+      return;
+    }
     const status = Importers.sourcesStatus();
     $("dataSourceCount").textContent = "官能团 " + status.functionalGroupCount + " · 自由基 " + status.radicalCount;
     $("dataSourceStatus").innerHTML = '<div>内置数据：官能团 ' + (status.functionalGroupCount - status.externalGroupCount) + ' 项，自由基 ' +

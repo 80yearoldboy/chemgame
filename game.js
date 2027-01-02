@@ -28,6 +28,18 @@
 
   const FREE_ATOM_GROUPS = ["fluoro", "chloro", "bromo", "iodo"];
 
+  /* 组装页原子积木：免费无限使用（氢按剩余价自动补全）。 */
+
+  /* 组装页官能团检测结果（chem-core 中文名）→ 官能团积木模板 id。
+     无对应积木的类别（仲胺/叔胺/季铵/芳香杂环/脂环烃/烷烃等）不在表中，不参与储备校验。 */
+  const GROUP_CN_TO_TEMPLATE = {
+    "羟基": ["hydroxyl"], "酚羟基": ["phenol", "hydroxyl"], "羧基": ["carboxyl"],
+    "醛基": ["aldehyde"], "酮羰基": ["ketone", "carbonyl"], "羰基": ["carbonyl", "ketone"],
+    "氨基": ["amino"], "硝基": ["nitro"], "磺酸基": ["sulfonic"], "巯基": ["thiol"],
+    "氰基": ["cyano"], "酯基": ["ester"], "酰胺基": ["amide"], "酰卤": ["acylHalide"],
+    "醚键": ["ether"], "烯基": ["alkene"], "炔基": ["alkyne"], "苯环": ["benzene", "phenyl"]
+  };
+
   const GROUP_TEMPLATES = [
     { id: "hydroxyl", name: "-OH 羟基", formulaContribution: "OH", connectionPoints: 1, maxExternalBondOrder: 1, atomCount: 2, atoms: [{ symbol: "O" }], edges: [], connectionAtoms: [0], category: "羟基", price: 40, rarity: "common", description: "醇/酚类羟基", smarts: "[OX2H]" },
     { id: "carboxyl", name: "-COOH 羧基", formulaContribution: "CO2H", connectionPoints: 1, maxExternalBondOrder: 1, atomCount: 4, atoms: [{ symbol: "C" }, { symbol: "O" }, { symbol: "O" }], edges: [{ from: 0, to: 1, type: "double" }, { from: 0, to: 2, type: "single" }], connectionAtoms: [0], category: "羧基", price: 60, rarity: "common", description: "羧酸官能团", smarts: "[CX3](=O)[OX2H1]" },
@@ -2330,6 +2342,8 @@
     s.username = Array.from(String(s.username || "玩家").trim()).slice(0, 24).join("") || "玩家";
     s.fixedInventory = s.fixedInventory && typeof s.fixedInventory === "object" ? s.fixedInventory : {};
     s.fixedInventory.groups = migrateGroupCounts(s.fixedInventory);
+    /* 原子已改为免费无限使用；清理旧存档残留的原子储备字段 */
+    delete s.fixedInventory.atoms;
     s.inventory = deepClone(s.fixedInventory);
     s.ammoInventory = s.ammoInventory && typeof s.ammoInventory === "object" ? s.ammoInventory : {};
     s.ammoSlots = Array.isArray(s.ammoSlots) && s.ammoSlots.length === 3 ? s.ammoSlots : [null, null, null];
@@ -5201,6 +5215,29 @@
       }
     });
   }
+  /* ============ 导入分子校验（组装页） ============ */
+
+  /* 导入分子前的可行性校验：结构可解析（OCL），且不是自由基/离子/金属/无机物。
+     原子与官能团材料已改为免费无限使用，不再做材料储备校验。 */
+  function checkImportRequirements(smiles) {
+    const core = window.ChemCore;
+    if (!core || !core.ready) {
+      if (core && typeof core.init === "function") { try { core.init(); } catch (_) { } }
+      if (!core || !core.ready) return { ok: false, reason: "化学引擎尚未就绪，请稍后重试" };
+    }
+    const info = core.analyzeSmiles(String(smiles || "").trim(), { noSvg: true, silent: true });
+    if (!info || !info.ok) return { ok: false, reason: "无法解析该结构（SMILES 不合法或引擎未就绪）" };
+    if (info.inorganic) return { ok: false, reason: "该结构是无机物，组装页仅支持有机分子" };
+    if (info.isRadical || info.isIon || info.hasMetal) {
+      return { ok: false, reason: "该结构含未成对电子（自由基）、净电荷或金属原子，仅支持电中性闭壳层有机分子" };
+    }
+    const formulaCounts = parseFormula(info.formula) || {};
+    if (!formulaCounts.C) {
+      return { ok: false, reason: "该结构不含碳原子，不是有机分子" };
+    }
+    return { ok: true, formula: info.formula, canonicalSmiles: info.canonicalSmiles, reason: "" };
+  }
+
   // 工具统一走一次性永久解锁入口：已拥有则不再发放，也不会累加数量
   function grantTool(toolId) {
     if (!TOOLS.some(function (item) { return item.id === toolId; })) throw new Error("工具类型无效");
@@ -5271,6 +5308,7 @@
     validateUniqueName: validateUniqueName, sanitizeSkeletalSvg: sanitizeSkeletalSvg,
     renderSmilesToSkeletalSvg: renderSmilesToSkeletalSvg, getMoleculeRadius: getMoleculeRadius,
     condensedToSmiles: condensedToSmiles, ensureOpenChemCore: ensureOpenChemCore,
+    checkImportRequirements: checkImportRequirements,
     repairCondensedTokensInSmiles: repairCondensedTokensInSmiles,
     normalizeProductWithOpenChemLib: normalizeProductWithOpenChemLib,
     normalizeProductsWithOpenChemLib: normalizeProductsWithOpenChemLib,
