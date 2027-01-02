@@ -61,6 +61,35 @@ export default {
       }
     }
 
+    // PubChem PUG REST 同源代理：仅允许转发到 PubChem 的 /rest/pug/ 路径，
+    // 用于浏览器直连 PubChem 失败（CORS/网络）时兜底，避免开放代理。
+    if (url.pathname === "/api/pubchem") {
+      const target = url.searchParams.get("url") || "";
+      const allowed = /^https:\/\/pubchem\.ncbi\.nlm\.nih\.gov\/rest\/pug\/[A-Za-z0-9\-_.~%()\[\]+,;:@!$&'*=\/]+$/.test(target);
+      if (!allowed) {
+        return new Response(JSON.stringify({ error: "Invalid PubChem URL" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" }
+        });
+      }
+      try {
+        const upstream = await fetch(target, { headers: { "Accept": "application/json" } });
+        const text = await upstream.text();
+        return new Response(text, {
+          status: upstream.status,
+          headers: {
+            "Content-Type": "application/json",
+            "Cache-Control": upstream.ok ? "public, max-age=86400" : "no-store"
+          }
+        });
+      } catch (err) {
+        return new Response(JSON.stringify({ error: err.message }), {
+          status: 502,
+          headers: { "Content-Type": "application/json" }
+        });
+      }
+    }
+
     // 其他请求交给 Pages 静态资源
     return env.ASSETS.fetch(request);
   }

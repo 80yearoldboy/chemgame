@@ -24,6 +24,19 @@
       <div><p class="eyebrow">MOLECULAR ASSEMBLY</p><h1>搭建你的<span>分子结构</span></h1><p class="muted">拖入积木、连接化学键；氢原子根据剩余价自动补全。</p></div>
       <a class="button subtle" href="index.html">返回实验室</a>
     </section>
+    <section class="panel assembly-search" aria-label="化合物搜索">
+      <div class="section-heading">
+        <div><p class="eyebrow">COMPOUND SEARCH</p><h2>搜索化合物</h2></div>
+        <span class="count-pill">SMILES / IUPAC / 系统命名 / 分子式</span>
+      </div>
+      <form id="compoundSearchForm" class="assembly-search-bar" autocomplete="off">
+        <input id="compoundSearchInput" type="search" placeholder="输入 SMILES、IUPAC 名、中文系统名，或分子式（如 C4H10O）" aria-label="搜索化合物">
+        <button id="compoundSearchButton" class="button primary" type="submit">搜索</button>
+        <button id="compoundSearchClear" class="button subtle" type="button">清除</button>
+      </form>
+      <p id="compoundSearchStatus" class="status-text" aria-live="polite">支持 SMILES（如 CCO）、英文 IUPAC 名（如 cyclohexanol）、中文系统名（如 2-甲基丙酸、环己醇）或分子式（如 C4H10O，返回最多 30 个常见同分异构体）。</p>
+      <div id="compoundSearchResults" class="compound-search-results" hidden></div>
+    </section>
     <section class="assembly-workspace">
       <aside class="panel assembly-toolbox">
         <h2>原子</h2><p class="muted">拖拽到画布</p>

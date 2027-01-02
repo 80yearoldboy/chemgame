@@ -1123,7 +1123,8 @@
       if (text.indexOf(banned[i]) !== -1) return { valid: false, error: "禁止使用俗名：" + banned[i] + "，必须使用中文系统命名法" };
     }
 
-    if (actualO === 0 && /羧酸|甲酸|乙酸|丙酸|丁酸|戊酸|己酸|酯|醛|酮|醇|酚|羟基|醚|环氧|酸酐|甲酯|乙酯/.test(text)) {
+    if (actualO === 0 && (/羧酸|甲酸|乙酸|丙酸|丁酸|戊酸|己酸|酯|醛|酮|醇|酚|羟基|醚|环氧|酸酐|甲酯|乙酯/.test(text) ||
+        (/脲/.test(text) && !/硫脲|硒脲/.test(text)))) {
       return { valid: false, error: "名称含含氧官能团，但分子式 " + formula + " 中 O=0" };
     }
     if (actualN === 0 && /胺|氨基|氨|腈|氰|吡啶|嘧啶|吡嗪|哒嗪|三嗪|四嗪|喹啉|异喹啉|吲哚|咪唑|吡咯|吡唑|噻唑|噁唑|三唑|四唑/.test(text)) {
@@ -1188,8 +1189,12 @@
       if (r6 && r6.ringC === 3 && r6.ringN === 3 && r6.exoNToRing.length > 0 && !/胺|氨基|三聚氰胺/.test(text)) {
         return { valid: false, error: formula + " 是三嗪的取代衍生物，不能只写母体 1,3,5-三嗪，必须写出取代基位次" };
       }
-      if (formula === "C3H6N6" && !/三嗪.*2,4,6.*三胺|三嗪-2,4,6-三胺/.test(text)) {
+      if (formula === "C3H6N6" && !/三嗪.*2,4,6.*三(?:胺|氨基)|三嗪-2,4,6-三(?:胺|氨基)/.test(text)) {
         return { valid: false, error: "C3H6N6 的系统命名应为 1,3,5-三嗪-2,4,6-三胺" };
+      }
+      if (formula !== "C3H6N6" && /三嗪.*三(?:胺|氨基)|三嗪-2,4,6-三(?:胺|氨基)/.test(text) &&
+          !/脒|胍|酰胺|腈|酰|基-|基\)/.test(text)) {
+        return { valid: false, error: formula + " 不是 C3H6N6（三聚氰胺），不能命名为 1,3,5-三嗪-2,4,6-三胺/三氨基；三嗪环上存在其他取代基时必须写出取代基名称" };
       }
     }
     // 芳香 1,3,5-三嗪环绝不能降级命名为饱和"氮杂环己烷/环己烷"衍生物
@@ -1890,12 +1895,22 @@
   function renderSmilesToSkeletalSvg(smiles) {
     if (typeof smiles !== "string" || !smiles.trim()) return "";
 
+    // 0. 词法预检：拦截把结构简式（C6H5、CH3 等）混入 SMILES 的非法串，
+    //    避免 OpenChemLib 抛 "unknown element label" 异常并刷屏。
+    if (window.ChemCore && typeof window.ChemCore.validateSmilesSyntax === "function") {
+      const syntax = window.ChemCore.validateSmilesSyntax(smiles);
+      if (!syntax.ok) {
+        console.warn("[ChemGame] SMILES 语法非法，跳过键线式渲染:", syntax.reason, smiles);
+        return "";
+      }
+    }
+
     // 1. OpenChemLib is the primary local structure renderer.
     if (window.ChemCore && window.ChemCore.ready) {
       const raw = window.ChemCore.getSvg(smiles);
       const safe = sanitizeSkeletalSvg(raw);
       if (safe) return safe;
-      console.warn("[ChemGame] OpenChemLib SVG 被 sanitize 拦截，SMILES=", smiles, "rawLen=", raw && raw.length);
+      if (raw) console.warn("[ChemGame] OpenChemLib SVG 被 sanitize 拦截，SMILES=", smiles, "rawLen=", raw && raw.length);
     }
 
     // 2. Local line drawing fallback while OpenChemLib is unavailable.
@@ -1966,6 +1981,44 @@
     return out;
   }
 
+  /* 修复 LLM 把结构简式片段混入 SMILES 的产物（如 "……C6H5"、"CH3OH"）。
+     思路：仅当原串词法非法时，把常见结构简式 token 替换为合法 SMILES 片段
+     （苯基 C6H5 → 新环号的苯环、CH3/CH2 → C、COOH → C(=O)O、OH → O、NH2 → N），
+     替换后必须再次通过词法预检才算修复成功，结构/分子式最终仍由 OpenChemLib 校验兜底。 */
+  function repairCondensedTokensInSmiles(smiles) {
+    const core = window.ChemCore;
+    if (!core || typeof core.validateSmilesSyntax !== "function") return "";
+    const raw = String(smiles || "").trim();
+    if (!raw || raw.indexOf("[") !== -1 || raw.indexOf(".") !== -1) return "";
+    if (core.validateSmilesSyntax(raw).ok) return ""; // 本身合法，无需修复
+    // 收集原串已占用的环编号，避免替换出的苯环与之冲突
+    const used = new Set();
+    (raw.match(/\d+/g) || []).forEach(function (d) { used.add(parseInt(d, 10)); });
+    let next = 1;
+    while (used.has(next)) next++;
+    let repaired = raw.replace(/COOH|C6H5|C6H4|CH3|CH2|NH2|OH/g, function (token) {
+      if (token === "COOH") return "C(=O)O";
+      if (token === "C6H5" || token === "C6H4") {
+        const ring = "C" + next + "=CC=CC=C" + next;
+        next++;
+        return ring;
+      }
+      if (token === "CH3" || token === "CH2") return "C";
+      if (token === "NH2") return "N";
+      if (token === "OH") return "O";
+      return token;
+    });
+    // 2) 悬空环号闭合：AI 常漏写环闭合数字（如 "OC1…C" 缺末尾 1）。
+    //    出现奇数次的环号视为悬空，追加到最后一个原子后交给 OCL 校验。
+    if (core.validateSmilesSyntax(repaired).ok && /[A-Za-z0-9]$/.test(repaired)) {
+      const counts = {};
+      (repaired.replace(/%\d\d/g, "").match(/\d/g) || []).forEach(function (d) { counts[d] = (counts[d] || 0) + 1; });
+      const dangling = Object.keys(counts).filter(function (d) { return counts[d] % 2 === 1; });
+      if (dangling.length) repaired += dangling.join("");
+    }
+    return core.validateSmilesSyntax(repaired).ok ? repaired : "";
+  }
+
   function ensureOpenChemCore() {
     const core = window.ChemCore;
     if (core && !core.ready && typeof core.init === "function") {
@@ -1999,6 +2052,7 @@
       if (v && candidates.indexOf(v) === -1) candidates.push(v);
     };
     add(base.smiles);
+    add(repairCondensedTokensInSmiles(base.smiles));
     add(condensedToSmiles(base.condensedFormula));
     if (typeof core.findSmilesByName === "function") {
       add(core.findSmilesByName(data.systematicName, expectedFormula));
@@ -2009,7 +2063,7 @@
     let exactInfo = null, anyInfo = null;
     for (let i = 0; i < candidates.length; i++) {
       let info = null;
-      try { info = core.analyzeSmiles(candidates[i]); } catch (_) { info = null; }
+      try { info = core.analyzeSmiles(candidates[i], { silent: true }); } catch (_) { info = null; }
       if (!info || !info.ok) continue;
       if (!anyInfo && !info.inorganic) anyInfo = info;
       if ((!expectedFormula || info.formula === expectedFormula) && !info.inorganic) {
@@ -2017,12 +2071,24 @@
       }
     }
     const info = exactInfo || anyInfo;
-    if (!info || !info.ok) return base;
+    if (!info || !info.ok) {
+      // 所有候选都无法被 OpenChemLib 解析：AI 返回的 smiles 多半是非法串
+      // （如把结构简式 C6H5 混入 SMILES），原样保留会污染后续渲染与查询，
+      // 这里直接丢弃，产物回退到结构简式展示。
+      if (base.smiles) console.warn("[ChemGame] 产物 smiles 无法解析，已丢弃:", base.smiles);
+      return Object.assign({}, base, { smiles: "", skeletalSvg: "" });
+    }
 
     const named = typeof core.nameWithOpenChemLib === "function" ? core.nameWithOpenChemLib(info) : null;
-    const chinese = (named && named.ok && named.chineseName)
-      || (typeof core.deriveSystematicName === "function" ? core.deriveSystematicName(info) : "")
-      || base.systematicName || info.formula;
+    const resolvedFormula = info.formula || expectedFormula;
+    const resolvedSmiles = info.canonicalSmiles || candidates[0];
+    const localName = (named && named.ok && named.chineseName)
+      || (typeof core.deriveSystematicName === "function" ? core.deriveSystematicName(info) : "");
+    const chinese = (localName && validateNameFormulaConsistency(localName, resolvedFormula, resolvedSmiles).valid)
+      ? localName
+      : ((base.systematicName && validateNameFormulaConsistency(base.systematicName, resolvedFormula, resolvedSmiles).valid)
+        ? base.systematicName
+        : resolvedFormula);
     const english = (named && named.iupacEnglish)
       || (typeof core.deriveIupacEnglish === "function" ? core.deriveIupacEnglish(info) : "")
       || base.iupacName;
@@ -2048,9 +2114,42 @@
     });
   }
 
+  /* 用 PubChem 增强已规范化的产物命名（英文 IUPAC 与中文名），失败时保持 OCL 结果。 */
+  async function enrichProductWithPubChem(product) {
+    const item = product && typeof product === "object" ? product : {};
+    const smiles = String(item.smiles || "").trim();
+    const formula = String(item.formula || "").trim();
+    if (!smiles || !formula) return item;
+    const core = window.ChemCore;
+    let oclInfo = null;
+    try {
+      oclInfo = core && core.ready && typeof core.analyzeSmiles === "function"
+        ? core.analyzeSmiles(smiles) : null;
+    } catch (_) { oclInfo = null; }
+    const localExactChinese = resolveLocalChineseNameForIupac(smiles, formula, "", oclInfo);
+    let pubchem = null;
+    try {
+      pubchem = await lookupPubChemNaming(smiles, formula, { wantChinese: !localExactChinese });
+    } catch (_) { pubchem = null; }
+    if (!pubchem || !pubchem.ok || !pubchem.iupacName) return item;
+    const localChinese = localExactChinese ||
+      resolveLocalChineseNameForIupac(smiles, formula, pubchem.iupacName, oclInfo);
+    let chinese = localChinese || "";
+    if (!chinese && pubchem.chineseName &&
+        validateNameFormulaConsistency(pubchem.chineseName, formula, smiles).valid) {
+      chinese = pubchem.chineseName;
+    }
+    return Object.assign({}, item, {
+      iupacName: pubchem.iupacName,
+      systematicName: chinese || item.systematicName,
+      namingSource: "PubChem"
+    });
+  }
+
   async function buildReactionProduct(productData, options) {
     await ensureOpenChemCore();
-    const normalized = normalizeProductWithOpenChemLib(productData);
+    let normalized = normalizeProductWithOpenChemLib(productData);
+    try { normalized = await enrichProductWithPubChem(normalized); } catch (_) { }
     const formula = normalized.formula || "";
     const mass = calcMolarMass(formula);
     if (mass === null) throw new Error("产物化学式无效：" + formula);
@@ -2091,8 +2190,12 @@
       return Object.assign({}, p, { molarMass: calcMolarMass(p.formula) });
     });
     organic.sort(function (a, b) {
-      const ao = a.namingSource === "OpenChemLib" ? 1 : 0;
-      const bo = b.namingSource === "OpenChemLib" ? 1 : 0;
+      const rank = function (p) {
+        if (p.namingSource === "PubChem") return 2;
+        if (p.namingSource === "OpenChemLib") return 1;
+        return 0;
+      };
+      const ao = rank(a), bo = rank(b);
       if (ao !== bo) return bo - ao;
       return b.molarMass - a.molarMass;
     });
@@ -3047,13 +3150,26 @@
       error: typeof raw.error === "string" ? raw.error : ""
     };
   }
-  // v2：升级命名规则后作废旧缓存，避免历史错名（如乙酰胺→乙烷）继续命中
-  const IUPAC_TRANSLATION_CACHE_KEY = "chemgame.iupacTranslation.v2";
+  // v4：三嗪/胍基命名规则升级后作废旧缓存，避免历史错名（如胍基三嗪→三嗪三氨基）继续命中
+  const IUPAC_TRANSLATION_CACHE_KEY = "chemgame.iupacTranslation.v4";
   let iupacTranslationCache = null;
+  // 页面脚本加载时立即清理历史版本缓存键（含 v3 旧错名缓存）
+  try {
+    [
+      "chemgame.iupacTranslation.v1", "chemgame.iupacTranslation.v2", "chemgame.iupacTranslation.v3",
+      "chemgame.pubchemNames.v1", "chemgame.compoundSearch.v1", "chemgame.compoundSearch.v2"
+    ].forEach(function (legacyKey) {
+      try { localStorage.removeItem(legacyKey); } catch (_) { }
+    });
+  } catch (_) { }
 
   function loadIupacCache() {
     if (iupacTranslationCache) return iupacTranslationCache;
     try {
+      // 旧版缓存可能保存过"结构/名称不符"的错误命名，升级键版本时清理。
+      ["chemgame.iupacTranslation.v1", "chemgame.iupacTranslation.v2", "chemgame.iupacTranslation.v3"].forEach(function (oldKey) {
+        try { localStorage.removeItem(oldKey); } catch (_) { }
+      });
       const raw = localStorage.getItem(IUPAC_TRANSLATION_CACHE_KEY);
       iupacTranslationCache = raw ? JSON.parse(raw) : {};
     } catch (_) {
@@ -3084,33 +3200,974 @@
 
   const BANNED_COMMON_NAMES = ["三聚氰胺", "酒精", "醋酸", "冰醋酸", "甘油", "福尔马林", "阿司匹林", "氯仿", "蚁酸", "双酚A", "苦味酸"];
 
+  /* ================= PubChem PUG REST 命名客户端 =================
+     命名策略：PubChem 的 IUPACName 作为权威英文名；中文名优先本地精确映射，
+     其次 PubChem 中文同义词，再由 LLM 按 PubChem IUPAC 名翻译，最后回退
+     OpenChemLib 本地确定性命名。PubChem 未收录或网络不可用时整体回退 OCL。
+     所有请求经串行队列限流（PubChem 建议 ≤5 次/秒），结果写入 localStorage 缓存。 */
+  const PUBCHEM_BASE = "https://pubchem.ncbi.nlm.nih.gov/rest/pug";
+  const PUBCHEM_CACHE_KEY = "chemgame.pubchemNames.v2";
+  const PUBCHEM_CACHE_TTL = 30 * 24 * 60 * 60 * 1000;
+  const PUBCHEM_MISS_TTL = 24 * 60 * 60 * 1000;
+  const PUBCHEM_MIN_INTERVAL = 320;
+  const PUBCHEM_TIMEOUT_MS = 4500;
+  const PUBCHEM_SYNONYM_TIMEOUT_MS = 3500;
+  const PUBCHEM_COOLDOWN_MS = 30000;
+  let pubchemCache = null;
+  let pubchemQueue = Promise.resolve();
+  let pubchemLastRequestAt = 0;
+  let pubchemCooldownUntil = 0;
+
+  function loadPubChemCache() {
+    if (pubchemCache) return pubchemCache;
+    try {
+      ["chemgame.pubchemNames.v1"].forEach(function (oldKey) {
+        try { localStorage.removeItem(oldKey); } catch (_) { }
+      });
+      const raw = localStorage.getItem(PUBCHEM_CACHE_KEY);
+      pubchemCache = raw ? JSON.parse(raw) : {};
+    } catch (_) { pubchemCache = {}; }
+    return pubchemCache;
+  }
+  function savePubChemCache() {
+    if (!pubchemCache) return;
+    try { localStorage.setItem(PUBCHEM_CACHE_KEY, JSON.stringify(pubchemCache)); } catch (_) { }
+  }
+  function clearPubChemCache() {
+    pubchemCache = {};
+    pubchemCooldownUntil = 0;
+    try { localStorage.removeItem(PUBCHEM_CACHE_KEY); } catch (_) { }
+  }
+  /* 英文 IUPAC 名与分子式的逻辑校验：防止三聚氰胺的英文名/同义名被套到
+     胍基三嗪等三嗪衍生物上（旧缓存或 PubChem 匹配异常时拦截）。 */
+  function validateEnglishIupacFormula(englishName, formula) {
+    const text = String(englishName || "").toLowerCase();
+    if (!text || !formula) return true;
+    if (/melamine/.test(text) && formula !== "C3H6N6") return false;
+    if (/triazin/.test(text) && /triamine/.test(text) && formula !== "C3H6N6") return false;
+    if (formula === "C4H8N8" && /triazin/.test(text) && !/guanidin/.test(text)) return false;
+    if (formula === "C4H7N7O" && /triazin/.test(text) && !/urea/.test(text)) return false;
+    return true;
+  }
+
+  function pubchemCacheGet(canonicalSmiles) {
+    const cache = loadPubChemCache();
+    const entry = cache[canonicalSmiles];
+    if (!entry || typeof entry !== "object") return null;
+    const ttl = entry.miss ? PUBCHEM_MISS_TTL : PUBCHEM_CACHE_TTL;
+    if (Date.now() - Number(entry.fetchedAt || 0) > ttl) return null;
+    if (!entry.miss && entry.iupacName &&
+        !validateEnglishIupacFormula(entry.iupacName, entry.formula || "")) return null;
+    return entry;
+  }
+  function pubchemCacheSet(canonicalSmiles, entry) {
+    const cache = loadPubChemCache();
+    cache[canonicalSmiles] = entry;
+    savePubChemCache();
+  }
+
+  /* 单次 JSON GET：若配置了外部数据代理则优先走代理，其次直连 PubChem；
+     线上（Cloudflare Pages）直连失败时再回退同源 /api/pubchem 代理。 */
+  function pubchemFetchJson(targetUrl, timeoutMs) {
+    const attempts = [];
+    const base = StorageAdapter.getApiBaseUrl();
+    if (base) {
+      attempts.push(base + (base.indexOf("?") >= 0 ? "&" : "?") + "url=" + encodeURIComponent(targetUrl));
+    }
+    attempts.push(targetUrl);
+    try {
+      const origin = (typeof location !== "undefined" && location.origin) || "";
+      if (/^https:\/\//.test(origin) && !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) {
+        attempts.push(origin + "/api/pubchem?url=" + encodeURIComponent(targetUrl));
+      }
+    } catch (_) { }
+    const timeout = Math.max(1200, Number(timeoutMs) || PUBCHEM_TIMEOUT_MS);
+
+    function tryAt(index) {
+      if (index >= attempts.length) return Promise.reject(new Error("PubChem 请求失败"));
+      const controller = new AbortController();
+      const timer = setTimeout(function () { controller.abort(); }, timeout);
+      return fetch(attempts[index], {
+        method: "GET",
+        headers: { "Accept": "application/json" },
+        signal: controller.signal
+      }).then(function (res) {
+        if (res.status === 404) {
+          const e = new Error("PubChem 未收录");
+          e.status = 404;
+          throw e;
+        }
+        if (!res.ok) {
+          const e = new Error("PubChem HTTP " + res.status);
+          e.status = res.status;
+          throw e;
+        }
+        return res.text();
+      }).then(function (text) {
+        try { return JSON.parse(text); }
+        catch (_) { throw new Error("PubChem 返回非 JSON"); }
+      }).catch(function (err) {
+        // 只有最后一次尝试（直连 PubChem）的 404 才视为"未收录"；
+        // 代理返回的 404 可能只是代理不支持，继续尝试下一种方式
+        if (err && err.status === 404 && index === attempts.length - 1) throw err;
+        return tryAt(index + 1);
+      }).finally(function () { clearTimeout(timer); });
+    }
+    return tryAt(0);
+  }
+
+  /* 串行队列 + 最小请求间隔，避免触发 PubChem 限流（HTTP 503/429）。 */
+  function pubchemEnqueue(task) {
+    const run = pubchemQueue.then(function () {
+      const wait = PUBCHEM_MIN_INTERVAL - (Date.now() - pubchemLastRequestAt);
+      return (wait > 0 ? new Promise(function (resolve) { setTimeout(resolve, wait); }) : Promise.resolve())
+        .then(function () {
+          pubchemLastRequestAt = Date.now();
+          return task();
+        });
+    });
+    pubchemQueue = run.catch(function () { });
+    return run;
+  }
+
+  /* 比较本地 OCL 分子式与 PubChem MolecularFormula 的元素计数（忽略末尾电荷）。 */
+  function pubchemFormulaMatches(localFormula, remoteFormula) {
+    const clean = function (value) {
+      return String(value || "").trim().replace(/[+\-]\d*$/, "").replace(/\s+/g, "");
+    };
+    const a = parseFormula(clean(localFormula));
+    const b = parseFormula(clean(remoteFormula));
+    if (!a || !b) return false;
+    const keys = {};
+    Object.keys(a).forEach(function (k) { if (a[k]) keys[k] = 1; });
+    Object.keys(b).forEach(function (k) { if (b[k]) keys[k] = 1; });
+    const all = Object.keys(keys);
+    if (!all.length) return false;
+    return all.every(function (k) { return (Number(a[k]) || 0) === (Number(b[k]) || 0); });
+  }
+
+  /* 用 OpenChemLib 重新解析 PubChem 返回的 ConnectivitySMILES，确认是同一结构，
+     防止 PubChem 的 SMILES 匹配返回同分异构体或互变异构体。 */
+  function pubchemStructureMatches(canonicalSmiles, remoteSmiles) {
+    if (!remoteSmiles) return true;
+    if (remoteSmiles === canonicalSmiles) return true;
+    const core = window.ChemCore;
+    if (!core || !core.ready || typeof core.analyzeSmiles !== "function") return true;
+    try {
+      const info = core.analyzeSmiles(remoteSmiles, { noSvg: true, silent: true });
+      if (!info || !info.ok) return true;
+      return info.canonicalSmiles === canonicalSmiles;
+    } catch (_) { return true; }
+  }
+
+  /* 从 PubChem 同义词中挑选可用中文系统名：过滤俗名、试剂/溶液等杂项，
+     并通过分子式兼容性校验。 */
+  function pickPubChemChineseName(synonyms, formula) {
+    if (!Array.isArray(synonyms)) return "";
+    const systemWords = /烷|烯|炔|醇|醛|酮|酸|酯|酰胺|胺|腈|醚|酚|苯|环|氯|溴|氟|碘|硝|磺|胍|肼|唑|啶|嗪|嘌|嘧|呋|噻|羰|羟|氨|酰|酐|脲/;
+    const noise = /溶液|试剂|标准|药品|原料|工业|食品|牌|纯|固体|液体|气体|粉末|晶体|钠盐|钾盐|盐酸盐|硫酸盐|水合物|同位素|标记|CAS|EINECS|分析|对照|级别/;
+    // 俗名前缀（如醋酰胺、蚁酸、木醇、草酸、酒精等），不得作为系统名采用
+    const commonName = /^(醋|蚁|木|草|酒|甘|福|氯仿|阿司匹林|双酚|苦味|石炭|来苏|漂白|烧碱|纯碱|小苏打|熟石灰|生石灰|火棉|硝化甘|TNT)/;
+    const candidates = [];
+    for (let i = 0; i < synonyms.length; i++) {
+      const raw = String(synonyms[i] || "").trim();
+      if (!raw || raw.length < 2 || raw.length > 20) continue;
+      if (!/[\u3400-\u9fff]/.test(raw)) continue;
+      if (!/^[\u3400-\u9fff0-9A-Za-z()（）\-\[\]·,，]+$/.test(raw)) continue;
+      if (noise.test(raw) || commonName.test(raw)) continue;
+      let blocked = false;
+      for (let b = 0; b < BANNED_COMMON_NAMES.length; b++) {
+        if (raw.indexOf(BANNED_COMMON_NAMES[b]) !== -1) { blocked = true; break; }
+      }
+      if (blocked) continue;
+      if (window.ChemCore && typeof window.ChemCore.validateChineseNameFormula === "function") {
+        if (!window.ChemCore.validateChineseNameFormula(raw, formula).valid) continue;
+      }
+      let score = 0;
+      if (systemWords.test(raw)) score += 2;
+      if (!/[·,，]/.test(raw)) score += 1;
+      if (raw.length <= 12) score += 1;
+      candidates.push({ name: raw, score: score, length: raw.length });
+    }
+    candidates.sort(function (a, b) {
+      if (b.score !== a.score) return b.score - a.score;
+      return a.length - b.length;
+    });
+    return candidates.length ? candidates[0].name : "";
+  }
+
+  async function fetchPubChemChineseName(cid, formula) {
+    if (!cid) return "";
+    const path = "/compound/cid/" + encodeURIComponent(String(cid)) + "/synonyms/JSON";
+    let data;
+    try {
+      data = await pubchemEnqueue(function () {
+        return pubchemFetchJson(PUBCHEM_BASE + path, PUBCHEM_SYNONYM_TIMEOUT_MS);
+      });
+    } catch (_) { return ""; }
+    const info = data && data.InformationList && Array.isArray(data.InformationList.Information)
+      ? data.InformationList.Information[0] : null;
+    const synonyms = info && Array.isArray(info.Synonym) ? info.Synonym : [];
+    return pickPubChemChineseName(synonyms, formula);
+  }
+
+  /* 按 canonical SMILES 查询 PubChem 命名。
+     返回 { ok, source:"PubChem", cid, iupacName, formula, chineseName, cached } 或 { ok:false, reason }。 */
+  async function lookupPubChemNaming(canonicalSmiles, formula, options) {
+    const opts = options || {};
+    const smi = String(canonicalSmiles || "").trim();
+    if (!smi) return { ok: false, reason: "缺少 SMILES" };
+    if (Date.now() < pubchemCooldownUntil) return { ok: false, reason: "PubChem 暂时不可用" };
+
+    const cached = pubchemCacheGet(smi);
+    if (cached) {
+      if (cached.miss) return { ok: false, reason: "PubChem 未收录", cached: true };
+      const cachedFormulaOk = !formula || !cached.formula || pubchemFormulaMatches(formula, cached.formula);
+      if (cached.iupacName && cachedFormulaOk) {
+        let chineseName = cached.chineseName || "";
+        if (!chineseName && opts.wantChinese && cached.cid) {
+          chineseName = await fetchPubChemChineseName(cached.cid, formula).catch(function () { return ""; });
+          if (chineseName) {
+            cached.chineseName = chineseName;
+            pubchemCacheSet(smi, cached);
+          }
+        }
+        return {
+          ok: true, source: "PubChem", cid: cached.cid || 0,
+          iupacName: cached.iupacName, formula: cached.formula || formula || "",
+          chineseName: chineseName, cached: true
+        };
+      }
+    }
+
+    const path = "/compound/smiles/" + encodeURIComponent(smi) +
+      "/property/IUPACName,MolecularFormula,ConnectivitySMILES,Title/JSON";
+    let data;
+    try {
+      data = await pubchemEnqueue(function () {
+        return pubchemFetchJson(PUBCHEM_BASE + path, PUBCHEM_TIMEOUT_MS);
+      });
+    } catch (err) {
+      if (err && err.status === 404) {
+        pubchemCacheSet(smi, { miss: true, fetchedAt: Date.now() });
+        return { ok: false, reason: "PubChem 未收录该结构" };
+      }
+      pubchemCooldownUntil = Date.now() + PUBCHEM_COOLDOWN_MS;
+      return { ok: false, reason: "PubChem 请求失败：" + (err && err.message || err) };
+    }
+
+    const props = data && data.PropertyTable && Array.isArray(data.PropertyTable.Properties)
+      ? data.PropertyTable.Properties[0] : null;
+    if (!props) return { ok: false, reason: "PubChem 响应缺少属性" };
+    const cid = Number(props.CID) || 0;
+    const iupacName = String(props.IUPACName || "").trim();
+    const remoteFormula = String(props.MolecularFormula || "").trim();
+    const remoteSmiles = String(props.ConnectivitySMILES || props.CanonicalSMILES || "").trim();
+
+    if (formula && remoteFormula && !pubchemFormulaMatches(formula, remoteFormula)) {
+      return { ok: false, reason: "PubChem 命中结构分子式不符：" + remoteFormula };
+    }
+    if (!pubchemStructureMatches(smi, remoteSmiles)) {
+      return { ok: false, reason: "PubChem 命中结构与本地结构不一致" };
+    }
+    if (!iupacName) return { ok: false, reason: "PubChem 未提供 IUPAC 名" };
+    if (!validateEnglishIupacFormula(iupacName, remoteFormula || formula || "")) {
+      return { ok: false, reason: "PubChem 返回的 IUPAC 名与分子式不符：" + iupacName };
+    }
+
+    let chineseName = "";
+    if (opts.wantChinese && cid) {
+      chineseName = await fetchPubChemChineseName(cid, formula).catch(function () { return ""; });
+    }
+    const entry = {
+      cid: cid, iupacName: iupacName, formula: remoteFormula || formula || "",
+      chineseName: chineseName, title: String(props.Title || "").trim(), fetchedAt: Date.now()
+    };
+    pubchemCacheSet(smi, entry);
+    return {
+      ok: true, source: "PubChem", cid: cid, iupacName: iupacName,
+      formula: entry.formula, chineseName: chineseName, cached: false
+    };
+  }
+
+  /* ================= 化合物搜索 =================
+     支持 SMILES、英文 IUPAC 名、中文系统名/结构简式，以及分子式（常见同分异构体，最多 30 个）。
+     本地精确表优先（零延迟、离线可用），PubChem PUG REST 补充未收录结构与同分异构体。 */
+  const SEARCH_CACHE_KEY = "chemgame.compoundSearch.v3";
+  const SEARCH_CACHE_TTL = 24 * 60 * 60 * 1000;
+  const SEARCH_CACHE_MAX = 40;
+  const SEARCH_MAX_ISOMERS = 30;
+  let compoundSearchCache = null;
+  let localCompoundIndex = null;
+  let localCompoundBySmiles = null;
+
+  function loadCompoundSearchCache() {
+    if (compoundSearchCache) return compoundSearchCache;
+    try {
+      ["chemgame.compoundSearch.v1", "chemgame.compoundSearch.v2"].forEach(function (oldKey) {
+        try { localStorage.removeItem(oldKey); } catch (_) { }
+      });
+      const raw = localStorage.getItem(SEARCH_CACHE_KEY);
+      compoundSearchCache = raw ? JSON.parse(raw) : {};
+    } catch (_) { compoundSearchCache = {}; }
+    return compoundSearchCache;
+  }
+  function saveCompoundSearchCache() {
+    if (!compoundSearchCache) return;
+    const keys = Object.keys(compoundSearchCache);
+    if (keys.length > SEARCH_CACHE_MAX) {
+      keys.sort(function (a, b) {
+        return Number(compoundSearchCache[a] && compoundSearchCache[a].fetchedAt || 0) -
+          Number(compoundSearchCache[b] && compoundSearchCache[b].fetchedAt || 0);
+      });
+      keys.slice(0, keys.length - SEARCH_CACHE_MAX).forEach(function (k) { delete compoundSearchCache[k]; });
+    }
+    try { localStorage.setItem(SEARCH_CACHE_KEY, JSON.stringify(compoundSearchCache)); } catch (_) { }
+  }
+  function compoundSearchCacheGet(key) {
+    const cache = loadCompoundSearchCache();
+    const entry = cache[key];
+    if (!entry || typeof entry !== "object") return null;
+    if (Date.now() - Number(entry.fetchedAt || 0) > SEARCH_CACHE_TTL) return null;
+    return entry.value || null;
+  }
+  function compoundSearchCacheSet(key, value) {
+    const cache = loadCompoundSearchCache();
+    cache[key] = { value: value, fetchedAt: Date.now() };
+    saveCompoundSearchCache();
+  }
+  function clearCompoundSearchCache() {
+    compoundSearchCache = {};
+    try { localStorage.removeItem(SEARCH_CACHE_KEY); } catch (_) { }
+  }
+  /* 一键清空全部命名/搜索缓存（含历史版本键），用于排查旧错名缓存。 */
+  function clearNamingCache() {
+    iupacTranslationCache = {};
+    pubchemCache = {};
+    pubchemCooldownUntil = 0;
+    compoundSearchCache = {};
+    [
+      "chemgame.iupacTranslation.v1", "chemgame.iupacTranslation.v2",
+      "chemgame.iupacTranslation.v3", "chemgame.iupacTranslation.v4",
+      "chemgame.pubchemNames.v1", "chemgame.pubchemNames.v2",
+      "chemgame.compoundSearch.v1", "chemgame.compoundSearch.v2", "chemgame.compoundSearch.v3"
+    ].forEach(function (key) {
+      try { localStorage.removeItem(key); } catch (_) { }
+    });
+  }
+
+  function normalizeSearchText(input) {
+    return String(input || "")
+      .replace(/[\uFF01-\uFF5E]/g, function (ch) {
+        return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0);
+      })
+      .replace(/\u3000/g, " ")
+      .trim();
+  }
+  function normalizeCompoundName(input) {
+    return normalizeSearchText(input).toLowerCase()
+      .replace(/[\s\-‐–—_()（）\[\]·,，.]/g, "");
+  }
+
+  /* 分子式判定：元素符号不重复、数字紧跟元素；"CO"/"CN"/"C" 等短串优先按 SMILES 处理。 */
+  function looksLikeMolecularFormula(text) {
+    const s = normalizeSearchText(text).replace(/\s+/g, "");
+    if (!s || !/^(?:[A-Z][a-z]?\d*)+$/.test(s)) return false;
+    const symbols = s.match(/[A-Z][a-z]?/g) || [];
+    const seen = {};
+    for (let i = 0; i < symbols.length; i++) {
+      if (seen[symbols[i]]) return false;
+      seen[symbols[i]] = true;
+    }
+    if (!parseFormula(s)) return false;
+    if (!/\d/.test(s) && s.length <= 2) return false;
+    return true;
+  }
+
+  /* 本地精确表索引：把 EXACT_NAMES / EXACT_IUPAC / EXACT_CONDENSED 按 canonical SMILES 合并。 */
+  function getLocalCompoundIndex() {
+    const core = window.ChemCore;
+    if (!core || !core.ready || typeof core.inspectSmiles !== "function") return [];
+    if (localCompoundIndex) return localCompoundIndex;
+    const names = core.EXACT_NAMES || {};
+    const iupac = core.EXACT_IUPAC || {};
+    const condensed = core.EXACT_CONDENSED || {};
+    const bySmiles = {};
+    Object.keys(names).forEach(function (smi) {
+      const info = core.inspectSmiles(smi);
+      if (!info || !info.canonicalSmiles) return;
+      const key = info.canonicalSmiles;
+      let entry = bySmiles[key];
+      if (!entry) {
+        entry = { smiles: key, formula: info.formula, chineseName: "", iupacName: "", condensed: "" };
+        bySmiles[key] = entry;
+      }
+      if (!entry.chineseName && names[smi]) entry.chineseName = names[smi];
+      if (!entry.iupacName && iupac[smi]) entry.iupacName = iupac[smi];
+      if (!entry.condensed && condensed[smi]) entry.condensed = condensed[smi];
+    });
+    localCompoundBySmiles = bySmiles;
+    localCompoundIndex = Object.keys(bySmiles).map(function (k) { return bySmiles[k]; });
+    return localCompoundIndex;
+  }
+
+  function findLocalCompoundsByName(query, allowPartial) {
+    const index = getLocalCompoundIndex();
+    const target = normalizeCompoundName(query);
+    const exact = [], partial = [];
+    if (!target) return { exact: exact, partial: partial };
+    index.forEach(function (entry) {
+      const fields = [entry.chineseName, entry.iupacName, entry.condensed];
+      let hitExact = false, hitPartial = false;
+      for (let i = 0; i < fields.length; i++) {
+        const nf = normalizeCompoundName(fields[i]);
+        if (!nf) continue;
+        if (nf === target) { hitExact = true; break; }
+        if (allowPartial && nf.indexOf(target) !== -1) hitPartial = true;
+      }
+      if (hitExact) exact.push(entry);
+      else if (hitPartial) partial.push(entry);
+    });
+    partial.sort(function (a, b) {
+      const an = a.chineseName || a.iupacName || "", bn = b.chineseName || b.iupacName || "";
+      return an.length - bn.length;
+    });
+    return { exact: exact, partial: partial };
+  }
+
+  function compoundEntryFromLocal(entry) {
+    return {
+      smiles: entry.smiles,
+      formula: entry.formula,
+      chineseName: entry.chineseName || "",
+      iupacName: entry.iupacName || "",
+      title: "",
+      cid: 0,
+      source: "本地精确表"
+    };
+  }
+  function findLocalChineseNameForSmiles(canonicalSmiles, formula) {
+    if (!localCompoundBySmiles) getLocalCompoundIndex();
+    const entry = localCompoundBySmiles && localCompoundBySmiles[canonicalSmiles];
+    if (entry && entry.chineseName &&
+        validateNameFormulaConsistency(entry.chineseName, formula || entry.formula, canonicalSmiles).valid) {
+      return entry.chineseName;
+    }
+    return "";
+  }
+
+  function dedupeCompoundResults(list) {
+    const seen = {}, seenNames = {}, out = [];
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (!item || !item.smiles) continue;
+      const exist = seen[item.smiles];
+      if (exist) {
+        if (!exist.chineseName && item.chineseName) exist.chineseName = item.chineseName;
+        if (!exist.iupacName && item.iupacName) exist.iupacName = item.iupacName;
+        if (!exist.title && item.title) exist.title = item.title;
+        if (!exist.cid && item.cid) exist.cid = item.cid;
+        continue;
+      }
+      // 同一化合物的不同互变异构写法在 OCL 中 canonical SMILES 可能不同，
+      // 再按中文/英文系统名去重，避免结果列表出现重复名称。
+      const nameKey = normalizeCompoundName(item.chineseName || item.iupacName || "");
+      const sameName = nameKey ? seenNames[nameKey] : null;
+      if (sameName) {
+        if (!sameName.cid && item.cid) sameName.cid = item.cid;
+        if (!sameName.title && item.title) sameName.title = item.title;
+        continue;
+      }
+      seen[item.smiles] = item;
+      if (nameKey) seenNames[nameKey] = item;
+      out.push(item);
+    }
+    return out;
+  }
+
+  function compoundFromPubChemProps(props) {
+    if (!props) return null;
+    const core = window.ChemCore;
+    if (!core || !core.ready || typeof core.inspectSmiles !== "function") return null;
+    const remoteSmiles = String(props.ConnectivitySMILES || props.CanonicalSMILES || "").trim();
+    const remoteFormula = String(props.MolecularFormula || "").trim().replace(/[+\-]\d*$/, "");
+    if (!remoteSmiles) return null;
+    // 过滤盐、水合物等多组分结构（SMILES 含 "."），它们不算单一同分异构体
+    if (remoteSmiles.indexOf(".") >= 0) return null;
+    const info = core.inspectSmiles(remoteSmiles);
+    if (!info || !info.canonicalSmiles) return null;
+    // 过滤自由基（未成对电子）、离子与含金属的结构
+    if (info.isRadical || info.isIon || info.hasMetal) return null;
+    if (!isOrganicFormula(info.formula)) return null;
+    if (remoteFormula && !pubchemFormulaMatches(info.formula, remoteFormula)) return null;
+    const mass = calcMolarMass(info.formula);
+    if (mass === null || mass > 1000) return null;
+    const iupacName = String(props.IUPACName || "").trim();
+    const title = String(props.Title || "").trim();
+    // 过滤同位素标记、氘代、水合物、多组分名称等“奇怪”条目
+    const nameText = (iupacName + " " + title).toLowerCase();
+    if (/deuter|triti|isotop|\(1[0-9]?c\)|\(2h\)|\(3h\)|hydrate|;/i.test(nameText)) return null;
+    let chineseName = findLocalChineseNameForSmiles(info.canonicalSmiles, info.formula);
+    if (!chineseName && iupacName && typeof core.findChineseNameByIupac === "function") {
+      const mapped = core.findChineseNameByIupac(iupacName, info.formula);
+      if (mapped && validateNameFormulaConsistency(mapped, info.formula, info.canonicalSmiles).valid) {
+        chineseName = mapped;
+      }
+    }
+    if (!chineseName && iupacName && typeof core.translateEnglishIupacToChinese === "function") {
+      const translated = core.translateEnglishIupacToChinese(iupacName, info.formula);
+      if (translated && validateNameFormulaConsistency(translated, info.formula, info.canonicalSmiles).valid) {
+        chineseName = translated;
+      }
+    }
+    return {
+      smiles: info.canonicalSmiles,
+      formula: info.formula,
+      chineseName: chineseName || "",
+      iupacName: iupacName,
+      title: title,
+      cid: Number(props.CID) || 0,
+      source: "PubChem"
+    };
+  }
+
+  async function fetchPubChemFormulaCids(formula, limit) {
+    const path = "/compound/fastformula/" + encodeURIComponent(formula) + "/cids/JSON";
+    const data = await pubchemEnqueue(function () {
+      return pubchemFetchJson(PUBCHEM_BASE + path, PUBCHEM_TIMEOUT_MS);
+    });
+    const list = data && data.IdentifierList && Array.isArray(data.IdentifierList.CID)
+      ? data.IdentifierList.CID : [];
+    return list.slice(0, Math.max(1, limit || SEARCH_MAX_ISOMERS));
+  }
+  async function fetchPubChemPropertiesByCids(cids) {
+    const list = (cids || []).filter(Boolean).slice(0, SEARCH_MAX_ISOMERS * 2);
+    const out = [];
+    for (let i = 0; i < list.length; i += SEARCH_MAX_ISOMERS) {
+      const chunk = list.slice(i, i + SEARCH_MAX_ISOMERS);
+      const path = "/compound/cid/" + chunk.join(",") +
+        "/property/IUPACName,MolecularFormula,ConnectivitySMILES,Title/JSON";
+      try {
+        const data = await pubchemEnqueue(function () {
+          return pubchemFetchJson(PUBCHEM_BASE + path, PUBCHEM_TIMEOUT_MS);
+        });
+        if (data && data.PropertyTable && Array.isArray(data.PropertyTable.Properties)) {
+          Array.prototype.push.apply(out, data.PropertyTable.Properties);
+        }
+      } catch (err) {
+        if (i === 0) throw err;
+        break;
+      }
+    }
+    return out;
+  }
+  async function fetchPubChemPropertiesByName(name) {
+    const path = "/compound/name/" + encodeURIComponent(name) +
+      "/property/IUPACName,MolecularFormula,ConnectivitySMILES,Title/JSON";
+    const data = await pubchemEnqueue(function () {
+      return pubchemFetchJson(PUBCHEM_BASE + path, PUBCHEM_TIMEOUT_MS);
+    });
+    return data && data.PropertyTable && Array.isArray(data.PropertyTable.Properties)
+      ? data.PropertyTable.Properties : [];
+  }
+
+  /* 批量把英文 IUPAC 名翻译为中文系统名（单次 AI 请求，逐条校验分子式与结构）。 */
+  async function translateIupacNamesBatchWithAI(items) {
+    const pending = (items || []).filter(function (it) {
+      return it && !it.chineseName && it.iupacName && it.formula && it.smiles;
+    });
+    if (!pending.length || isAiDisabled()) return;
+    const batch = pending.slice(0, 30);
+    try {
+      const result = await callAI([{
+        role: "user",
+        content: JSON.stringify({
+          task: "translate_iupac_batch",
+          compounds: batch.map(function (it, idx) {
+            return { index: idx, iupac: it.iupacName, formula: it.formula };
+          })
+        })
+      }], {
+        responseInstructions: [
+          "任务 translate_iupac_batch：把每条英文 IUPAC 名翻译为中文系统命名法名称（不是俗名）。",
+          "每条必须与给出的分子式一致，保留位次、取代基与立体描述符（E/Z、R/S）；不能确定时该条 chineseName 留空。",
+          "只返回 JSON：{\"translations\":[{\"index\":0,\"chineseName\":\"...\"}]}，不要输出解释。"
+        ].join("\n"),
+        normalize: function (resp) {
+          const raw = unwrapAIObject(resp);
+          const list = raw && (raw.translations || raw.items || raw.results);
+          if (!Array.isArray(list)) throw new Error("缺少 translations 数组");
+          return list;
+        },
+        validate: function (r) { return Array.isArray(r); }
+      });
+      const list = Array.isArray(result) ? result : [];
+      list.forEach(function (entry) {
+        if (!entry || typeof entry !== "object") return;
+        const idx = Number(entry.index !== undefined ? entry.index : entry.id);
+        if (!(idx >= 0 && idx < batch.length)) return;
+        const item = batch[idx];
+        const cn = String(entry.chineseName || entry.chinese || entry.name || "").trim();
+        if (!cn || !/[\u3400-\u9fff]/.test(cn)) return;
+        if (BANNED_COMMON_NAMES.some(function (b) { return cn.indexOf(b) !== -1; })) return;
+        if (!validateNameFormulaConsistency(cn, item.formula, item.smiles).valid) return;
+        item.chineseName = cn;
+        setCachedChineseName(item.smiles, item.iupacName, cn);
+      });
+    } catch (_) { }
+  }
+
+  /* 名称解析结构：本地规则与 PubChem 都未命中时，请 AI 给出 SMILES，再经 OCL 严格校验。 */
+  async function resolveCompoundByNameWithAI(query) {
+    if (isAiDisabled()) return null;
+    const core = window.ChemCore;
+    if (!core || !core.ready || typeof core.analyzeSmiles !== "function") return null;
+    try {
+      const result = await callAI([{
+        role: "user",
+        content: JSON.stringify({ task: "name_to_structure", name: query })
+      }], {
+        responseInstructions: [
+          "任务 name_to_structure：根据给定的中文系统命名 / 英文 IUPAC 名 / 常用名，给出该化合物唯一正确的结构。",
+          "只返回 JSON：{\"valid\":true,\"smiles\":\"...\",\"iupacEnglish\":\"...\",\"chineseName\":\"...\"}",
+          "smiles 必须是电中性闭壳层的单一含碳有机分子（不含盐、水合物、自由基、同位素标记）；不确定时返回 valid:false。",
+          "chineseName 必须是中文系统命名法名称，不得使用俗名。"
+        ].join("\n"),
+        normalize: function (resp) {
+          const raw = unwrapAIObject(resp);
+          if (!raw || typeof raw !== "object") throw new Error("结构解析响应不是对象");
+          if (raw.valid === false) throw new Error("AI 无法确定结构");
+          const smi = String(raw.smiles || "").trim();
+          if (!smi) throw new Error("缺少 smiles");
+          const info = core.analyzeSmiles(smi, { noSvg: true, silent: true });
+          if (!info || !info.ok || !info.canonicalSmiles) throw new Error("SMILES 无效：" + smi);
+          if (info.isRadical || info.isIon || info.hasMetal) throw new Error("仅支持电中性有机分子");
+          if (!isOrganicFormula(info.formula)) throw new Error("不是含碳有机物");
+          const mass = calcMolarMass(info.formula);
+          if (mass === null || mass > 1000) throw new Error("相对分子质量超限");
+          return {
+            smiles: info.canonicalSmiles,
+            formula: info.formula,
+            iupacEnglish: String(raw.iupacEnglish || "").trim(),
+            chineseName: String(raw.chineseName || "").trim()
+          };
+        },
+        validate: function (r) { return !!(r && r.smiles); }
+      });
+      return result;
+    } catch (_) { return null; }
+  }
+
+  async function searchCompoundsBySmiles(query) {
+    const core = window.ChemCore;
+    if (!core || !core.ready || typeof core.analyzeSmiles !== "function") return null;
+    const info = core.analyzeSmiles(query, { noSvg: true, silent: true });
+    if (!info || !info.ok || !info.canonicalSmiles) return null;
+    if (info.inorganic || !isOrganicFormula(info.formula)) {
+      return {
+        ok: false, type: "smiles", query: query, results: [],
+        message: "该 SMILES 对应无机物，仅支持含碳有机物"
+      };
+    }
+    if (info.isRadical || info.isIon || info.hasMetal) {
+      return {
+        ok: false, type: "smiles", query: query, results: [],
+        message: "该结构含未成对电子（自由基）、净电荷或金属原子，仅支持电中性闭壳层有机分子"
+      };
+    }
+    const mass = calcMolarMass(info.formula);
+    if (mass === null || mass > 1000) {
+      return {
+        ok: false, type: "smiles", query: query, results: [],
+        message: "相对分子质量超过 1000，暂不支持查询"
+      };
+    }
+    const named = typeof core.nameWithOpenChemLib === "function" ? core.nameWithOpenChemLib(info) : null;
+    let chineseName = (named && named.ok && named.chineseName) || "";
+    let iupacName = (named && named.iupacEnglish) || "";
+    let cid = 0, title = "", source = "OpenChemLib";
+    // 本地确定性命名可能较粗（如把 2-甲基丙酸叫成丁酸），此时仍查询 PubChem 权威英文名并映射中文
+    const needPubChem = !chineseName || !iupacName || (named && named.confidence === "deterministic");
+    if (needPubChem) {
+      try {
+        const pc = await lookupPubChemNaming(info.canonicalSmiles, info.formula, { wantChinese: !chineseName });
+        if (pc && pc.ok) {
+          if (pc.iupacName) {
+            iupacName = pc.iupacName;
+            cid = pc.cid || 0;
+            let mapped = "";
+            if (core.findChineseNameByIupac) mapped = core.findChineseNameByIupac(iupacName, info.formula) || "";
+            if (!mapped && core.translateEnglishIupacToChinese) {
+              mapped = core.translateEnglishIupacToChinese(iupacName, info.formula) || "";
+            }
+            if (mapped && validateNameFormulaConsistency(mapped, info.formula, info.canonicalSmiles).valid) {
+              chineseName = mapped;
+            } else if (!chineseName) {
+              chineseName = pc.chineseName || "";
+            }
+          }
+          source = "PubChem";
+        }
+      } catch (_) { }
+    }
+    if (!chineseName) chineseName = findLocalChineseNameForSmiles(info.canonicalSmiles, info.formula) || "";
+    if (!chineseName && iupacName && core.translateEnglishIupacToChinese) {
+      const translated = core.translateEnglishIupacToChinese(iupacName, info.formula);
+      if (translated && validateNameFormulaConsistency(translated, info.formula, info.canonicalSmiles).valid) {
+        chineseName = translated;
+      }
+    }
+    if (chineseName && !validateNameFormulaConsistency(chineseName, info.formula, info.canonicalSmiles).valid) chineseName = "";
+    return {
+      ok: true, type: "smiles", query: query,
+      results: [{
+        smiles: info.canonicalSmiles, formula: info.formula,
+        chineseName: chineseName, iupacName: iupacName, title: title,
+        cid: cid, source: source
+      }],
+      message: "已按 SMILES 解析结构"
+    };
+  }
+
+  async function searchCompoundsByName(query) {
+    const name = normalizeSearchText(query);
+    const results = [];
+    let networkError = "";
+    const hasChinese = /[\u3400-\u9fff]/.test(name);
+    if (!hasChinese && Date.now() >= pubchemCooldownUntil) {
+      try {
+        const props = await fetchPubChemPropertiesByName(name);
+        props.forEach(function (p) {
+          const item = compoundFromPubChemProps(p);
+          if (item) results.push(item);
+        });
+      } catch (err) {
+        if (err && err.status === 404) {
+          /* PubChem 未收录该名称，继续本地模糊匹配 */
+        } else {
+          networkError = err && err.message || String(err);
+          pubchemCooldownUntil = Date.now() + PUBCHEM_COOLDOWN_MS;
+        }
+      }
+    }
+    if (results.length) {
+      const first = results[0];
+      if (!first.chineseName && first.cid) {
+        try {
+          const cn = await fetchPubChemChineseName(first.cid, first.formula);
+          if (cn && validateNameFormulaConsistency(cn, first.formula, first.smiles).valid) first.chineseName = cn;
+        } catch (_) { }
+      }
+      const list = results.slice(0, SEARCH_MAX_ISOMERS);
+      await translateIupacNamesBatchWithAI(list);
+      return {
+        ok: true, type: "name", query: query,
+        results: list,
+        message: "已按名称查询到化合物"
+      };
+    }
+    const local = findLocalCompoundsByName(name, true);
+    if (local.partial.length) {
+      return {
+        ok: true, type: "name", query: query,
+        results: dedupeCompoundResults(local.partial.map(compoundEntryFromLocal)).slice(0, SEARCH_MAX_ISOMERS),
+        message: networkError ? "PubChem 暂不可用，显示本地匹配结果" : "未找到精确名称，显示本地相近结果",
+        partial: !!networkError
+      };
+    }
+    // 本地规则与 PubChem 都未命中：尝试由 AI 解析名称并校验结构
+    const aiStruct = await resolveCompoundByNameWithAI(query);
+    if (aiStruct && aiStruct.smiles) {
+      const resolved = await searchCompoundsBySmiles(aiStruct.smiles);
+      if (resolved && resolved.ok && resolved.results && resolved.results.length) {
+        const item = resolved.results[0];
+        if (!item.chineseName && aiStruct.chineseName &&
+            validateNameFormulaConsistency(aiStruct.chineseName, item.formula, item.smiles).valid) {
+          item.chineseName = aiStruct.chineseName;
+        }
+        if (!item.iupacName && aiStruct.iupacEnglish) item.iupacName = aiStruct.iupacEnglish;
+        resolved.message = "已按名称解析结构（AI 辅助）";
+        return resolved;
+      }
+    }
+    let message = "未找到化合物「" + query + "」";
+    if (hasChinese) message += "；可尝试系统命名、SMILES、英文 IUPAC 名或分子式";
+    else if (networkError) message += "（PubChem 请求失败：" + networkError + "）";
+    else message += "；可尝试 SMILES、英文 IUPAC 名或分子式";
+    return { ok: false, type: "name", query: query, results: [], message: message, partial: !!networkError };
+  }
+
+  async function searchCompoundsByFormula(query) {
+    const raw = normalizeSearchText(query).replace(/\s+/g, "");
+    const counts = parseFormula(raw);
+    if (!counts) {
+      return { ok: false, type: "formula", query: raw, results: [], message: "分子式格式不正确：" + raw };
+    }
+    const formula = orderFormula(counts);
+    if (!counts.C) {
+      return { ok: false, type: "formula", query: formula, results: [], message: "仅支持含碳有机物的分子式（" + formula + " 不含碳）" };
+    }
+    if (!isOrganicFormula(formula)) {
+      return { ok: false, type: "formula", query: formula, results: [], message: "该分子式属于无机物，仅支持含碳有机物" };
+    }
+    const mass = calcMolarMass(formula);
+    if (mass === null || mass > 1000) {
+      return { ok: false, type: "formula", query: formula, results: [], message: "相对分子质量超过 1000，暂不支持查询" };
+    }
+    const results = getLocalCompoundIndex()
+      .filter(function (entry) { return entry.formula === formula; })
+      .map(compoundEntryFromLocal);
+    let note = "";
+    if (Date.now() < pubchemCooldownUntil) {
+      note = "PubChem 暂时不可用，仅显示本地已收录的同分异构体";
+    } else {
+      try {
+        // 多取一倍候选 CID：过滤盐/水合物/多组分后仍尽量凑足 30 个同分异构体
+        const cids = await fetchPubChemFormulaCids(formula, SEARCH_MAX_ISOMERS * 2);
+        if (cids.length) {
+          const props = await fetchPubChemPropertiesByCids(cids);
+          props.forEach(function (p) {
+            const item = compoundFromPubChemProps(p);
+            if (item) results.push(item);
+          });
+        }
+      } catch (err) {
+        if (err && err.status !== 404) {
+          pubchemCooldownUntil = Date.now() + PUBCHEM_COOLDOWN_MS;
+          note = "PubChem 请求失败，仅显示本地已收录的同分异构体";
+        }
+      }
+    }
+    const merged = dedupeCompoundResults(results).slice(0, SEARCH_MAX_ISOMERS);
+    if (!merged.length) {
+      return { ok: false, type: "formula", query: formula, results: [], message: "未找到分子式 " + formula + " 的常见同分异构体" };
+    }
+    // 对仍缺中文名的结果做一次批量翻译（单次 AI 请求，逐条校验）
+    await translateIupacNamesBatchWithAI(merged);
+    return {
+      ok: true, type: "formula", query: formula, formula: formula, results: merged,
+      message: "分子式 " + formula + " 找到 " + merged.length + " 个常见同分异构体" +
+        (merged.length >= SEARCH_MAX_ISOMERS ? "（最多显示 30 个）" : "") + (note ? "；" + note : ""),
+      partial: !!note
+    };
+  }
+
+  /* 化合物搜索统一入口：返回 { ok, type, query, results, message }。
+     type 为 "smiles" | "name" | "formula" | "empty"。 */
+  async function searchCompounds(rawQuery, options) {
+    const opts = options || {};
+    const query = normalizeSearchText(rawQuery);
+    if (!query) {
+      return { ok: false, type: "empty", query: "", results: [], message: "请输入 SMILES、IUPAC 名、系统名或分子式" };
+    }
+    if (window.ChemCore && !window.ChemCore.ready) {
+      try { await window.ChemCore.init(); } catch (_) { }
+    }
+    const cacheKey = query.toLowerCase();
+    if (!opts.force) {
+      const cached = compoundSearchCacheGet(cacheKey);
+      if (cached) {
+        if (cached.results && cached.results.some(function (r) { return r && !r.chineseName && r.iupacName; })) {
+          await translateIupacNamesBatchWithAI(cached.results);
+          compoundSearchCacheSet(cacheKey, cached);
+        }
+        return Object.assign({}, cached, { cached: true });
+      }
+    }
+    let response;
+    if (looksLikeMolecularFormula(query)) {
+      response = await searchCompoundsByFormula(query);
+    } else {
+      const local = findLocalCompoundsByName(query, false);
+      if (local.exact.length) {
+        response = {
+          ok: true, type: "name", query: query,
+          results: dedupeCompoundResults(local.exact.map(compoundEntryFromLocal)).slice(0, SEARCH_MAX_ISOMERS),
+          message: "已按本地系统命名表匹配"
+        };
+      } else {
+        const hasChinese = /[\u3400-\u9fff]/.test(query);
+        let parsedSmiles = "";
+        if (hasChinese && window.ChemCore && typeof window.ChemCore.parseChineseSystematicName === "function") {
+          parsedSmiles = window.ChemCore.parseChineseSystematicName(query) || "";
+        }
+        if (parsedSmiles) {
+          const parsed = await searchCompoundsBySmiles(parsedSmiles);
+          if (parsed && parsed.ok) {
+            parsed.message = "已按中文系统命名解析结构";
+            response = parsed;
+          }
+        }
+        if (!response) {
+          const smilesResult = hasChinese ? null : await searchCompoundsBySmiles(query);
+          if (smilesResult) response = smilesResult;
+          else response = await searchCompoundsByName(query);
+        }
+      }
+    }
+    if (response && response.ok && !response.partial) compoundSearchCacheSet(cacheKey, response);
+    return response;
+  }
+
+  /* 用本地精确表把已确定的英文 IUPAC 名映射为中文系统名（零延迟、免翻译）。 */
+  function resolveLocalChineseNameForIupac(canonicalSmiles, formula, iupacEnglish, oclInfo) {
+    const core = window.ChemCore;
+    if (!core) return "";
+    if (iupacEnglish && typeof core.findChineseNameByIupac === "function") {
+      const mapped = core.findChineseNameByIupac(iupacEnglish, formula);
+      if (mapped && validateNameFormulaConsistency(mapped, formula, canonicalSmiles).valid) return mapped;
+    }
+    if (iupacEnglish && typeof core.translateEnglishIupacToChinese === "function") {
+      const translated = core.translateEnglishIupacToChinese(iupacEnglish, formula);
+      if (translated && validateNameFormulaConsistency(translated, formula, canonicalSmiles).valid) return translated;
+    }
+    if (oclInfo && typeof core.nameWithOpenChemLib === "function") {
+      const oclName = core.nameWithOpenChemLib(oclInfo);
+      if (oclName && oclName.ok && oclName.chineseName &&
+          (oclName.confidence === "exact" || oclName.confidence === "structural" || oclName.structural)) {
+        if (validateNameFormulaConsistency(oclName.chineseName, formula, canonicalSmiles).valid) return oclName.chineseName;
+      }
+    }
+    return "";
+  }
+
   async function generateChineseSystematicName(context) {
     const ctx = context || {};
     const canonicalSmiles = ctx.canonicalSmiles || "";
     const hint = ctx.iupacHint || null;
-    // OpenChemLib 优先：本地命名管线已能确定性命名时直接采用，不经 LLM
-    if (window.ChemCore && typeof window.ChemCore.nameWithOpenChemLib === "function") {
-      const oclName = window.ChemCore.nameWithOpenChemLib(ctx.oclInfo);
-      if (oclName && oclName.ok && oclName.chineseName) {
-        const localCheck = validateNameFormulaConsistency(oclName.chineseName, ctx.formula || "", canonicalSmiles);
-        if (localCheck.valid) return oclName.chineseName;
-      }
-    } else if (hint && hint.highConfidence && hint.chineseCandidate) {
-      const localCheck = validateNameFormulaConsistency(hint.chineseCandidate, ctx.formula || "", canonicalSmiles);
-      if (localCheck.valid) return hint.chineseCandidate;
-    }
+    const pubchemIupac = String(ctx.pubchemIupac || ctx.iupacEnglish || "").trim();
+    // 命名来源优先级由调用方决定（PubChem 优先，OpenChemLib 回退）。
+    // 本函数只负责把已确定的英文 IUPAC 名翻译为中文系统名，不重新猜测结构。
     const cached = getCachedChineseName(canonicalSmiles);
-    if (cached && typeof cached === "object" && cached.chineseName) return cached.chineseName;
+    if (cached && typeof cached === "object" && cached.chineseName) {
+      const cacheValid = validateNameFormulaConsistency(cached.chineseName, ctx.formula || "", canonicalSmiles).valid;
+      if (cacheValid && (!pubchemIupac || !cached.englishIupac ||
+          String(cached.englishIupac).toLowerCase() === pubchemIupac.toLowerCase())) {
+        return cached.chineseName;
+      }
+    }
 
-    const translationPrompt = [
-      "任务 systematic_name：将 OpenChemLib 已解析的确定性结构骨架翻译/规范为中文系统命名法优先名称。",
-      "OpenChemLib 已确定 canonical SMILES、分子式、环系与官能团；你的职责是翻译与规范化，禁止重新从 SMILES 猜测结构或改动碳骨架、环系、官能团与位次。",
-      "若提供了英文 IUPAC 名（iupacEnglish），以它为主要翻译依据；若提供了中文候选名（chineseCandidate）且与结构一致，请直接沿用。",
-      "保留正确位次、取代基和主官能团；只输出中文系统名称，不要输出英文名或说明。",
-      "禁止用俗名替代系统命名（如酒精、醋酸、甘油、阿司匹林等）。",
-      "若官能团含三嗪环/杂芳环，必须保留芳香含氮杂环骨架（如 1,3,5-三嗪），禁止把含 C=N 双键的芳香杂环降级命名为饱和的'氮杂环己烷/环己烷'衍生物。",
-      "只返回 JSON：{\"systematicName\":\"中文系统命名\",\"iupacEnglish\":\"English IUPAC name\",\"notes\":\"\"}"
-    ].join("\n");
+    const translationPrompt = pubchemIupac
+      ? [
+          "任务 systematic_name：将 PubChem PUG REST 提供的英文 IUPAC 名翻译为中文系统命名法优先名称。",
+          "PubChem 已确定结构与分子式；你的职责只是翻译与规范化，禁止重新从 SMILES 猜测结构或改动碳骨架、环系、官能团与位次。",
+          "以 iupacEnglish（PubChem IUPACName）为唯一翻译依据，逐项对应其母体、位次与取代基。",
+          "只输出中文系统名称，不要输出英文名或说明。",
+          "官能团术语对照：urea=脲（-NH-C(=O)-NH2，含 O）；guanidine=胍（-NH-C(=NH)-NH2，不含 O）；amidine=脒（-C(=NH)-NH2，不含 O）；thiourea=硫脲（含 S，不含 O）。按英文名逐词对应，不得把脲译成胍或把胍译成脲。",
+          "禁止用俗名替代系统命名（如酒精、醋酸、甘油、阿司匹林等）。",
+          "若官能团含三嗪环/杂芳环，必须保留芳香含氮杂环骨架（如 1,3,5-三嗪），禁止把含 C=N 双键的芳香杂环降级命名为饱和的'氮杂环己烷/环己烷'衍生物。",
+          "只返回 JSON：{\"systematicName\":\"中文系统命名\",\"iupacEnglish\":\"English IUPAC name\",\"notes\":\"\"}"
+        ].join("\n")
+      : [
+          "任务 systematic_name：将 OpenChemLib 已解析的确定性结构骨架翻译/规范为中文系统命名法优先名称。",
+          "OpenChemLib 已确定 canonical SMILES、分子式、环系与官能团；你的职责是翻译与规范化，禁止重新从 SMILES 猜测结构或改动碳骨架、环系、官能团与位次。",
+          "若提供了英文 IUPAC 名（iupacEnglish），以它为主要翻译依据；若提供了中文候选名（chineseCandidate）且与结构一致，请直接沿用。",
+          "保留正确位次、取代基和主官能团；只输出中文系统名称，不要输出英文名或说明。",
+          "官能团术语对照：urea=脲（-NH-C(=O)-NH2，含 O）；guanidine=胍（-NH-C(=NH)-NH2，不含 O）；amidine=脒（-C(=NH)-NH2，不含 O）；thiourea=硫脲（含 S，不含 O）。按英文名逐词对应，不得把脲译成胍或把胍译成脲。",
+          "禁止用俗名替代系统命名（如酒精、醋酸、甘油、阿司匹林等）。",
+          "若官能团含三嗪环/杂芳环，必须保留芳香含氮杂环骨架（如 1,3,5-三嗪），禁止把含 C=N 双键的芳香杂环降级命名为饱和的'氮杂环己烷/环己烷'衍生物。",
+          "只返回 JSON：{\"systematicName\":\"中文系统命名\",\"iupacEnglish\":\"English IUPAC name\",\"notes\":\"\"}"
+        ].join("\n");
 
     try {
       const result = await callAI([{
@@ -3122,7 +4179,9 @@
           condensedFormula: ctx.condensedFormula || "",
           functionalGroups: ctx.functionalGroups || [],
           graph: ctx.graph || { nodes: [], edges: [] },
-          iupacHint: hint || null
+          iupacHint: hint || null,
+          pubchemIupac: pubchemIupac || null,
+          iupacEnglish: pubchemIupac || null
         })
       }], {
         responseInstructions: translationPrompt,
@@ -3137,7 +4196,7 @@
             }
           }
           if (!/[\u3400-\u9fff]/.test(cn)) throw new Error("命名结果不是中文：" + cn);
-          const en = String(raw.iupacEnglish || raw.iupac_name || "").trim();
+          const en = pubchemIupac || String(raw.iupacEnglish || raw.iupac_name || "").trim();
           if ((ctx.functionalGroups || []).some(function (g) { return /三嗪|杂芳/.test(g); }) &&
               /氮杂环己烷|环己烷|triazacyclohexane/i.test(cn + " " + en)) {
             throw new Error("芳香含氮杂环不能命名为饱和氮杂环己烷：" + cn);
@@ -3146,7 +4205,7 @@
           if (!consistency.valid) throw new Error(consistency.error);
           return {
             systematicName: cn,
-            iupacEnglish: String(raw.iupacEnglish || raw.iupac_name || "").trim(),
+            iupacEnglish: en,
             notes: typeof raw.notes === "string" ? raw.notes : ""
           };
         },
@@ -3156,7 +4215,7 @@
       });
 
       const cn = result.systematicName.trim();
-      setCachedChineseName(canonicalSmiles, result.iupacEnglish || "", cn);
+      setCachedChineseName(canonicalSmiles, result.iupacEnglish || pubchemIupac || "", cn);
       return cn;
     } catch (err) {
       console.info("[ChemGame] GLM 中文系统命名失败，回退本地规则：", err && err.message);
@@ -3212,31 +4271,34 @@
       const properties = window.ChemCore.computeProperties(oclInfo);
       const condensedFormula = window.ChemCore.deriveCondensedFormula(oclInfo);
 
-      // 4. 命名优先级：OpenChemLib 解析驱动的本地命名优先，
-      //    仅当 OCL 命名管线无法给出确定性结果时才降级到缓存 / LLM 翻译。
+      // 4. 命名优先级：PubChem PUG REST（IUPACName 为权威英文名）优先；
+      //    未收录或网络不可用时回退 OpenChemLib 本地确定性命名。
       const iupacHint = window.ChemCore.deriveIupacHint
         ? window.ChemCore.deriveIupacHint(oclInfo) : null;
       const oclName = window.ChemCore.nameWithOpenChemLib
         ? window.ChemCore.nameWithOpenChemLib(oclInfo) : null;
-      let englishIupac = (oclName && oclName.iupacEnglish)
-        || (iupacHint && iupacHint.iupacEnglish) || "";
+      let englishIupac = "";
       let systematicName = "";
-      let namedByOpenChemLib = false;
+      let namingSource = "OpenChemLib";
 
-      if (oclName && oclName.ok && oclName.chineseName) {
-        const localCheck = validateNameFormulaConsistency(oclName.chineseName, formula, canonicalSmiles);
-        if (localCheck.valid) {
-          systematicName = oclName.chineseName;
-          namedByOpenChemLib = true;
-        }
-      }
+      // 本地精确表命中时中文名可零延迟映射，无需再请求 PubChem 中文同义词
+      const localExactChinese = resolveLocalChineseNameForIupac(canonicalSmiles, formula, "", oclInfo);
+      let pubchemName = null;
+      try {
+        pubchemName = await lookupPubChemNaming(canonicalSmiles, formula, { wantChinese: !localExactChinese });
+      } catch (_) { pubchemName = null; }
 
-      if (!namedByOpenChemLib) {
-        const cached = loadIupacCache()[canonicalSmiles];
-        if (cached && typeof cached === "object" && cached.chineseName) {
-          systematicName = cached.chineseName;
-        }
-        if (!systematicName) {
+      if (pubchemName && pubchemName.ok && pubchemName.iupacName) {
+        namingSource = "PubChem";
+        englishIupac = pubchemName.iupacName;
+        const localChinese = localExactChinese ||
+          resolveLocalChineseNameForIupac(canonicalSmiles, formula, pubchemName.iupacName, oclInfo);
+        if (localChinese) {
+          systematicName = localChinese;
+        } else if (pubchemName.chineseName &&
+                   validateNameFormulaConsistency(pubchemName.chineseName, formula, canonicalSmiles).valid) {
+          systematicName = pubchemName.chineseName;
+        } else {
           systematicName = await generateChineseSystematicName({
             canonicalSmiles: canonicalSmiles,
             formula: formula,
@@ -3244,11 +4306,50 @@
             functionalGroups: functionalGroups,
             graph: graph,
             iupacHint: iupacHint,
-            oclInfo: oclInfo
+            oclInfo: oclInfo,
+            pubchemIupac: pubchemName.iupacName
           });
         }
-        if (!systematicName) systematicName = window.ChemCore.deriveSystematicName(oclInfo);
-        if (!englishIupac && cached && cached.englishIupac) englishIupac = cached.englishIupac;
+        if (!systematicName && oclName && oclName.ok && oclName.chineseName) {
+          if (validateNameFormulaConsistency(oclName.chineseName, formula, canonicalSmiles).valid) {
+            systematicName = oclName.chineseName;
+          }
+        }
+        if (!systematicName) systematicName = window.ChemCore.deriveSystematicName(oclInfo) || "";
+      } else {
+        // PubChem 未命中/不可用：回退 OpenChemLib 本地命名管线
+        if (oclName && oclName.ok && oclName.chineseName) {
+          const localCheck = validateNameFormulaConsistency(oclName.chineseName, formula, canonicalSmiles);
+          if (localCheck.valid) systematicName = oclName.chineseName;
+        }
+        if (!systematicName) {
+          const cached = loadIupacCache()[canonicalSmiles];
+          if (cached && typeof cached === "object" && cached.chineseName &&
+              validateNameFormulaConsistency(cached.chineseName, formula, canonicalSmiles).valid) {
+            systematicName = cached.chineseName;
+          }
+          if (!systematicName) {
+            systematicName = await generateChineseSystematicName({
+              canonicalSmiles: canonicalSmiles,
+              formula: formula,
+              condensedFormula: condensedFormula,
+              functionalGroups: functionalGroups,
+              graph: graph,
+              iupacHint: iupacHint,
+              oclInfo: oclInfo
+            });
+          }
+          if (!systematicName) systematicName = window.ChemCore.deriveSystematicName(oclInfo);
+          if (!englishIupac && cached && cached.englishIupac) englishIupac = cached.englishIupac;
+        }
+        englishIupac = englishIupac || (oclName && oclName.iupacEnglish)
+          || (iupacHint && iupacHint.iupacEnglish) || "";
+      }
+
+      if (systematicName && !validateNameFormulaConsistency(systematicName, formula, canonicalSmiles).valid) {
+        const strictLocal = window.ChemCore.deriveSystematicName(oclInfo) || "";
+        systematicName = strictLocal && validateNameFormulaConsistency(strictLocal, formula, canonicalSmiles).valid
+          ? strictLocal : "";
       }
 
       if (!systematicName || !String(systematicName).trim()) {
@@ -3260,7 +4361,7 @@
       const inferred = {
         systematicName: systematicName,
         iupacName: englishIupac,
-        namingSource: namedByOpenChemLib ? "OpenChemLib" : "LLM",
+        namingSource: namingSource,
         formula: formula,
         molarMass: mass,
         smiles: canonicalSmiles,
@@ -3982,9 +5083,14 @@
     validateUniqueName: validateUniqueName, sanitizeSkeletalSvg: sanitizeSkeletalSvg,
     renderSmilesToSkeletalSvg: renderSmilesToSkeletalSvg, getMoleculeRadius: getMoleculeRadius,
     condensedToSmiles: condensedToSmiles, ensureOpenChemCore: ensureOpenChemCore,
+    repairCondensedTokensInSmiles: repairCondensedTokensInSmiles,
     normalizeProductWithOpenChemLib: normalizeProductWithOpenChemLib,
     normalizeProductsWithOpenChemLib: normalizeProductsWithOpenChemLib,
     buildReactionProduct: buildReactionProduct, pickBattleProduct: pickBattleProduct,
+    enrichProductWithPubChem: enrichProductWithPubChem,
+    lookupPubChemNaming: lookupPubChemNaming, clearPubChemCache: clearPubChemCache,
+    clearNamingCache: clearNamingCache,
+    searchCompounds: searchCompounds, clearCompoundSearchCache: clearCompoundSearchCache,
     MoleculeDisplay: MoleculeDisplay, StorageAdapter: StorageAdapter,
     restoreFixedInventory: restoreFixedInventory, callAI: callAI, callZhipu: callAI,
     analyzeExpandedFeatures: analyzeExpandedFeatures,
@@ -4002,6 +5108,8 @@
     generateRandomChallengeStage: generateRandomChallengeStage,
     generateRandomChallengeStageLLM: generateRandomChallengeStageLLM
   };
+  // 页面加载即升级命名缓存版本，清理历史错名缓存（如把三嗪脒类误存为三聚氰胺）
+  try { loadIupacCache(); } catch (_) { }
   if (window.ChemCore && typeof window.ChemCore.init === "function") {
     window.ChemCore.init().then(function () {
       window.dispatchEvent(new CustomEvent("chemgame:updated"));

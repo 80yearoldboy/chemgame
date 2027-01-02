@@ -363,6 +363,152 @@
     } catch (error) { G.toast(error.message, "error"); }
   }
 
+  let searchSeq = 0;
+
+  function renderSearchResults(response) {
+    const container = $("compoundSearchResults");
+    const status = $("compoundSearchStatus");
+    const results = response && Array.isArray(response.results) ? response.results : [];
+    container.innerHTML = "";
+    if (!results.length) {
+      container.hidden = true;
+      status.textContent = (response && response.message) || "未找到化合物";
+      status.className = "status-text" + (response && response.ok ? "" : " error");
+      return;
+    }
+    if (response.type === "formula") {
+      const summary = document.createElement("div");
+      summary.className = "compound-search-summary";
+      summary.innerHTML = '<strong>' + G.escapeHtml(response.formula || response.query) + '</strong><span>' +
+        G.escapeHtml("共 " + results.length + " 个常见同分异构体" + (results.length >= 30 ? "（最多显示 30 个）" : "")) + '</span>';
+      container.appendChild(summary);
+    }
+    const grid = document.createElement("div");
+    grid.className = "compound-search-grid";
+    results.forEach(function (item, index) {
+      const card = document.createElement("article");
+      card.className = "compound-result-card";
+      const title = item.chineseName || item.iupacName || item.title || item.formula || item.smiles;
+      const subParts = [];
+      if (item.chineseName && item.iupacName) subParts.push(item.iupacName);
+      else if (!item.chineseName && item.iupacName && item.title &&
+        item.title.toLowerCase() !== item.iupacName.toLowerCase()) subParts.push(item.title);
+      if (item.formula) subParts.push(item.formula);
+      let svg = "";
+      try {
+        if (window.ChemCore && window.ChemCore.ready && typeof window.ChemCore.getSvg === "function") {
+          svg = window.ChemCore.getSvg(item.smiles);
+        }
+      } catch (_) { svg = ""; }
+      card.innerHTML =
+        '<div class="compound-result-graphic">' +
+          (svg || '<span class="compound-result-fallback">' + G.escapeHtml(item.smiles) + '</span>') +
+        '</div>' +
+        '<div class="compound-result-body">' +
+          '<strong class="compound-result-name">' + G.escapeHtml(title) + '</strong>' +
+          (subParts.length ? '<small class="compound-result-sub">' + G.escapeHtml(subParts.join(" · ")) + '</small>' : '') +
+          '<code class="compound-result-smiles" title="' + G.escapeHtml(item.smiles) + '">' + G.escapeHtml(item.smiles) + '</code>' +
+          '<div class="compound-result-footer">' +
+            '<span class="compound-result-source">' + G.escapeHtml(item.source || "") +
+              (item.cid ? " · CID " + G.escapeHtml(String(item.cid)) : "") + '</span>' +
+            '<button type="button" class="button small primary compound-result-load" data-index="' + index + '">载入</button>' +
+          '</div>' +
+        '</div>';
+      card.addEventListener("click", function (event) {
+        if (event.target && event.target.closest && event.target.closest("button")) return;
+        loadSearchResult(item);
+      });
+      const loadButton = card.querySelector(".compound-result-load");
+      if (loadButton) {
+        loadButton.addEventListener("click", function (event) {
+          event.stopPropagation();
+          loadSearchResult(item);
+        });
+      }
+      grid.appendChild(card);
+    });
+    container.appendChild(grid);
+    container.hidden = false;
+    status.textContent = response.message || ("找到 " + results.length + " 个结果，点击卡片载入结构");
+    status.className = "status-text success";
+  }
+
+  async function loadSearchResult(item) {
+    if (!item || !item.smiles) return;
+    const smiles = item.smiles;
+    const label = item.chineseName || item.iupacName || item.formula || smiles;
+    if (editorMode === "ocl" && oclEditor) {
+      oclEditor.setSmiles(smiles);
+      setStatus("已载入搜索结果：" + label);
+      $("analysisStatus").textContent = "已载入结构，正在分析…";
+      $("analysisStatus").className = "status-text pending";
+      await analyze();
+    } else {
+      const converted = graphFromSmiles(smiles);
+      if (converted) {
+        graph = converted;
+        selectedNodeId = null;
+        connectFrom = null;
+        connecting = false;
+        $("connectMode").classList.remove("active");
+        invalidateAnalysis();
+        renderGraph();
+        renderTools();
+        setStatus("已载入搜索结果：" + label);
+        $("analysisStatus").textContent = "已载入结构，正在分析…";
+        $("analysisStatus").className = "status-text pending";
+        await analyze();
+      } else if (oclEditor) {
+        editorMode = "ocl";
+        $("blockEditorPanel").hidden = true;
+        $("oclEditorPanel").hidden = false;
+        $("editorHeading").textContent = "OpenChemLib 分子编辑器";
+        $("toggleEditor").textContent = "切换到积木编辑器";
+        oclEditor.setSmiles(smiles);
+        setStatus("该结构无法用积木表示，已切换到 OpenChemLib 编辑器并载入：" + label);
+        $("analysisStatus").textContent = "已载入结构，正在分析…";
+        $("analysisStatus").className = "status-text pending";
+        await analyze();
+      } else {
+        G.toast("当前环境不支持 OpenChemLib 编辑器，无法载入该结构", "error");
+        return;
+      }
+    }
+    const workspace = document.querySelector(".assembly-workspace");
+    if (workspace && workspace.scrollIntoView) {
+      try { workspace.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (_) { }
+    }
+  }
+
+  async function runCompoundSearch(event) {
+    if (event && event.preventDefault) event.preventDefault();
+    const query = $("compoundSearchInput").value.trim();
+    const status = $("compoundSearchStatus");
+    const button = $("compoundSearchButton");
+    if (!query) {
+      status.textContent = "请输入 SMILES、IUPAC 名、系统名或分子式";
+      status.className = "status-text error";
+      return;
+    }
+    const seq = ++searchSeq;
+    button.disabled = true;
+    status.textContent = "搜索中…（分子式同分异构体可能需要几秒）";
+    status.className = "status-text pending";
+    $("compoundSearchResults").hidden = true;
+    try {
+      const response = await G.searchCompounds(query);
+      if (seq !== searchSeq) return;
+      renderSearchResults(response);
+    } catch (error) {
+      if (seq !== searchSeq) return;
+      status.textContent = "搜索失败：" + (error && error.message || error);
+      status.className = "status-text error";
+      $("compoundSearchResults").hidden = true;
+    } finally {
+      if (seq === searchSeq) button.disabled = false;
+    }
+  }
+
   if (!window.OCL || !window.OCL.StructureEditor) {
     $("oclEditorPanel").hidden = true;
     editorMode = "blocks";
@@ -473,6 +619,17 @@
   $("analyzeGraph").addEventListener("click", analyze);
   $("retryAnalysis").addEventListener("click", analyze);
   $("saveMolecule").addEventListener("click", save);
+  $("compoundSearchForm").addEventListener("submit", runCompoundSearch);
+  $("compoundSearchClear").addEventListener("click", function () {
+    searchSeq++;
+    $("compoundSearchInput").value = "";
+    $("compoundSearchResults").innerHTML = "";
+    $("compoundSearchResults").hidden = true;
+    $("compoundSearchStatus").textContent = "支持 SMILES（如 CCO）、英文 IUPAC 名（如 cyclohexanol）、中文系统名（如 2-甲基丙酸、环己醇）或分子式（如 C4H10O，返回最多 30 个常见同分异构体）。";
+    $("compoundSearchStatus").className = "status-text";
+    $("compoundSearchButton").disabled = false;
+    $("compoundSearchInput").focus();
+  });
   $("modeButton").addEventListener("click", function () {
     const modes = ["skeletal", "condensed", "formula"];
     G.MoleculeDisplay.setMode(modes[(modes.indexOf(G.MoleculeDisplay.getMode()) + 1) % modes.length]);

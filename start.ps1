@@ -1,4 +1,4 @@
-# start-local.ps1
+﻿# start-local.ps1
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
@@ -10,7 +10,7 @@ $scriptDir = [System.IO.Path]::GetFullPath($scriptDir)
 Set-Location $scriptDir
 
 if (-not (Test-Path (Join-Path $scriptDir "index.html"))) {
-    Write-Host "未在当前目录找到 index.html。请把 start-local.ps1 放到游戏根目录，或先 cd 到游戏目录再运行。" -ForegroundColor Red
+    Write-Host "未在当前目录找到 index.html。请把 start.ps1 放到游戏根目录，或先 cd 到游戏目录再运行。" -ForegroundColor Red
     Read-Host "按回车退出"
     exit 1
 }
@@ -29,11 +29,13 @@ while ($true) {
 }
 
 # 读取或询问智谱 Key
-$keyFile = Join-Path $env:TEMP "chemgame_zhipu_key.txt"
+$tempDir = $env:TEMP
+if ([string]::IsNullOrWhiteSpace($tempDir)) { $tempDir = [System.IO.Path]::GetTempPath() }
+$keyFile = Join-Path $tempDir "chemgame_zhipu_key.txt"
 $apiKey = $env:ZHIPU_API_KEY
 if ([string]::IsNullOrWhiteSpace($apiKey) -and (Test-Path $keyFile)) {
     $saved = Get-Content $keyFile -Raw -ErrorAction SilentlyContinue
-    if ($saved) { $apiKey = $saved.Trim() }
+    if ($saved) { $apiKey = $saved.Trim().TrimStart([char]0xFEFF) }
 }
 if ([string]::IsNullOrWhiteSpace($apiKey)) {
     Write-Host "==========================================" -ForegroundColor Cyan
@@ -43,11 +45,12 @@ if ([string]::IsNullOrWhiteSpace($apiKey)) {
     $inputKey = Read-Host "智谱 API Key"
     if (-not [string]::IsNullOrWhiteSpace($inputKey)) {
         $apiKey = $inputKey.Trim()
-        try { Set-Content -Path $keyFile -Value $apiKey -NoNewline -Encoding UTF8 } catch {}
+        try { [System.IO.File]::WriteAllText($keyFile, $apiKey, (New-Object System.Text.UTF8Encoding($false))) } catch {}
     }
 }
 
 $csharp = @'
+#pragma warning disable 618
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -467,7 +470,21 @@ public class ChemLocalServer
 }
 '@
 
-Add-Type -TypeDefinition $csharp -Language CSharp
+if (-not ("ChemLocalServer" -as [type])) {
+    try {
+        if ($PSVersionTable.PSVersion.Major -ge 6) {
+            # PowerShell 6+（Roslyn）需要抑制 SYSLIB0014
+            Add-Type -TypeDefinition $csharp -Language CSharp -CompilerOptions "/nowarn:SYSLIB0014"
+        } else {
+            # Windows PowerShell 5.1 及更早版本：无 CompilerOptions 参数，源码内 #pragma warning disable 618 已生效
+            Add-Type -TypeDefinition $csharp -Language CSharp
+        }
+    } catch {
+        Write-Host "C# 本地服务器编译失败：$($_.Exception.Message)" -ForegroundColor Red
+        Read-Host "按回车退出"
+        exit 1
+    }
+}
 
 $server = New-Object -TypeName ChemLocalServer -ArgumentList @($scriptDir, $port, $apiKey)
 $server.Start()
@@ -483,7 +500,7 @@ if ([string]::IsNullOrWhiteSpace($apiKey)) {
 Write-Host "外部数据代理地址可填：http://127.0.0.1:$port/api/proxy" -ForegroundColor Cyan
 Write-Host "保持此窗口开启；按 Ctrl+C 或关闭窗口停止服务。" -ForegroundColor Yellow
 
-$profileDir = Join-Path $env:TEMP "chemgame_edge_local"
+$profileDir = Join-Path $tempDir "chemgame_edge_local"
 if (-not (Test-Path $profileDir)) {
     New-Item -ItemType Directory -Path $profileDir | Out-Null
 }
@@ -494,11 +511,11 @@ $edge = @(
 ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 
 if ($edge) {
-    $args = @(
-        "--user-data-dir=`"$profileDir`"",
+    $edgeArgs = @(
+        ('--user-data-dir="' + $profileDir + '"'),
         $url
     )
-    Start-Process -FilePath $edge -ArgumentList $args
+    Start-Process -FilePath $edge -ArgumentList $edgeArgs
 } else {
     Start-Process $url
 }
